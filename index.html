@@ -1,0 +1,759 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="description" content="Reshape A Township Tale's overworld, place objects and spawners, and save a map file for the WorldForge server mod.">
+<title>WorldForge</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bitter:wght@500;600&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: a surveyor's table - tools left, the 3D map in the middle, the selected thing right, the map file along the bottom. */
+:root {
+  --bg: #e7eae4;        /* survey paper */
+  --panel: #f5f6f2;
+  --ink: #1f2420;
+  --muted: #5f675f;
+  --line: #cfd5cc;
+  --accent: #2f6f5e;    /* contour green */
+  --accent-ink: #ffffff;
+  --mark: #b5532f;      /* spawner red-ochre */
+  --item: #3b6ea5;
+  --stage: #1c2124;
+  --stage-ink: #d9ddd6;
+  --danger: #a33b2b;
+  --ok: #2f7a45;
+  --display: "Bitter", Georgia, serif;
+  --body: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #171a18; --panel: #202421; --ink: #e3e7e1; --muted: #9aa39a; --line: #343a35;
+    --accent: #5fb39a; --accent-ink: #10201b; --mark: #e07b55; --item: #78a6dc; --stage: #0f1213; --stage-ink: #cfd4cc;
+    --danger: #e07a68; --ok: #79b884; color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #171a18; --panel: #202421; --ink: #e3e7e1; --muted: #9aa39a; --line: #343a35;
+  --accent: #5fb39a; --accent-ink: #10201b; --mark: #e07b55; --item: #78a6dc; --stage: #0f1213; --stage-ink: #cfd4cc;
+  --danger: #e07a68; --ok: #79b884; color-scheme: dark;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { height: 100%; }
+body { background: var(--bg); color: var(--ink); font-family: var(--body); font-size: 14px; }
+.app {
+  display: grid; gap: 12px; min-height: 100%;
+  grid-template-columns: minmax(230px, 270px) minmax(0, 1fr) minmax(260px, 320px);
+  grid-template-rows: auto minmax(460px, 1fr) auto;
+  grid-template-areas: "head head head" "tools stage side" "out out out";
+  padding-block: 12px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+}
+header { grid-area: head; display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; }
+header h1 { font-family: var(--display); font-weight: 600; font-size: 24px; margin: 0; }
+header p { margin: 0; color: var(--muted); max-width: 70ch; }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px; min-width: 0; display: flex; flex-direction: column; gap: 10px; }
+.panel h2 { font-family: var(--display); font-weight: 600; font-size: 16px; margin: 0; }
+.label { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); }
+#tools { grid-area: tools; overflow: auto; }
+#side { grid-area: side; overflow: auto; }
+#out { grid-area: out; }
+#stageWrap { grid-area: stage; position: relative; background: var(--stage); border-radius: 10px; overflow: hidden; min-height: 460px; }
+#stage { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+.hud { position: absolute; left: 10px; bottom: 10px; right: 10px; display: flex; justify-content: space-between; gap: 10px; color: var(--stage-ink); font-size: 12px; pointer-events: none; flex-wrap: wrap; }
+.hud .coords { font-family: var(--mono); font-variant-numeric: tabular-nums; opacity: .9; }
+.hud .hint { opacity: .7; }
+.stagebar { position: absolute; left: 10px; right: 10px; top: 10px; display: flex; gap: 8px; flex-wrap: wrap; pointer-events: none; }
+.stagebar > * { pointer-events: auto; }
+.chip { background: color-mix(in srgb, var(--stage) 70%, #ffffff 12%); color: var(--stage-ink); border: 1px solid color-mix(in srgb, var(--stage-ink) 25%, transparent); border-radius: 999px; padding: 5px 11px; font-size: 12px; cursor: pointer; font-family: var(--body); }
+.chip[aria-pressed="true"] { border-color: var(--accent); }
+.loading { position: absolute; inset: 0; display: grid; place-items: center; color: var(--stage-ink); font-size: 13px; }
+button, select, input[type=search], input[type=text], input[type=number], textarea {
+  font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 7px; padding: 7px 10px;
+}
+button { cursor: pointer; }
+button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; }
+button.danger { color: var(--danger); background: transparent; }
+button.small { padding: 3px 9px; font-size: 12px; }
+button:disabled { opacity: .5; cursor: default; }
+button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-visible, .row:focus-visible, .tool:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.toolgrid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.tool { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 8px 4px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); cursor: pointer; font-size: 12px; }
+.tool svg { width: 22px; height: 22px; stroke: currentColor; fill: none; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.tool[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.field { display: flex; flex-direction: column; gap: 5px; }
+.slider { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 8px; align-items: center; }
+.slider input { grid-column: 1 / -1; width: 100%; accent-color: var(--accent); }
+.slider output { font-family: var(--mono); font-size: 12px; font-variant-numeric: tabular-nums; }
+.note { color: var(--muted); font-size: 12px; line-height: 1.45; }
+.status { font-size: 12px; color: var(--muted); min-height: 1.2em; }
+.status.err { color: var(--danger); }
+.status.ok { color: var(--ok); }
+.inline { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.rowlist { display: flex; flex-direction: column; gap: 2px; max-height: 260px; overflow: auto; }
+.row { display: flex; align-items: center; gap: 8px; padding: 5px 6px; border-radius: 6px; cursor: pointer; min-width: 0; }
+.row:hover { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.row.sel { background: color-mix(in srgb, var(--accent) 22%, transparent); }
+.row .nm { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1; }
+.row small { color: var(--muted); font-family: var(--mono); font-size: 11px; }
+.dot { width: 9px; height: 9px; border-radius: 50%; flex: none; }
+.dot.spawner { background: var(--mark); } .dot.item { background: var(--item); }
+.chips { display: flex; gap: 4px; flex-wrap: wrap; }
+.chips button { padding: 3px 9px; font-size: 12px; border-radius: 999px; }
+.chips button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.xyz { display: grid; grid-template-columns: minmax(0, 1.2fr) repeat(3, minmax(0, 1fr)); gap: 4px 6px; align-items: center; }
+.xyz input { width: 100%; min-width: 0; padding: 4px 6px; font-variant-numeric: tabular-nums; }
+.check { display: flex; gap: 8px; align-items: center; }
+.mono { font-family: var(--mono); font-size: 12px; }
+.outgrid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: 12px; align-items: start; }
+.outgrid .field input { width: 100%; }
+.stats { display: flex; gap: 16px; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
+.stats b { color: var(--ink); font-variant-numeric: tabular-nums; font-weight: 600; }
+#mapText { width: 100%; min-height: 70px; font-family: var(--mono); font-size: 11px; resize: vertical; }
+.outbtns { display: flex; flex-direction: column; gap: 6px; }
+@media (max-width: 980px) {
+  .app { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 60vh auto auto auto; grid-template-areas: "head" "stage" "tools" "side" "out"; }
+  .outgrid { grid-template-columns: minmax(0, 1fr); }
+  .outbtns { flex-direction: row; flex-wrap: wrap; }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+</head>
+<body>
+
+<div class="app">
+  <header>
+    <h1>WorldForge</h1>
+    <p>Reshape A Township Tale's overworld and place objects and enemy spawners, then hand the map file to a server running the WorldForge mod.</p>
+  </header>
+
+  <section class="panel" id="tools" aria-label="Tools">
+    <h2>Tools</h2>
+    <div class="toolgrid" role="group" aria-label="Tool">
+      <button class="tool" data-tool="view" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M12 3v18M3 12h18M7 7l-3 5 3 5M17 7l3 5-3 5"/></svg>Look</button>
+      <button class="tool" data-tool="raise" aria-pressed="true"><svg viewBox="0 0 24 24"><path d="M3 18c4 0 5-9 9-9s5 9 9 9M12 3v4M10 5l2-2 2 2"/></svg>Raise</button>
+      <button class="tool" data-tool="lower" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M3 9c4 0 5 9 9 9s5-9 9-9M12 3v4M10 5l2 2 2-2"/></svg>Lower</button>
+      <button class="tool" data-tool="flatten" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M3 15h18M6 15c1-4 3-6 6-6s5 2 6 6M3 19h18"/></svg>Flatten</button>
+      <button class="tool" data-tool="smooth" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M3 15c3-3 5 2 9-2s6 1 9-1M3 19h18"/></svg>Smooth</button>
+      <button class="tool" data-tool="select" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M5 3l12 8-5 1 3 6-2 1-3-6-4 3z"/></svg>Objects</button>
+    </div>
+    <div id="brushBox" class="field">
+      <div class="slider"><label for="radius">Brush size</label><output id="radiusOut"></output><input type="range" id="radius" min="4" max="200" step="1" value="30"></div>
+      <div class="slider"><label for="strength">Strength</label><output id="strengthOut"></output><input type="range" id="strength" min="1" max="100" step="1" value="30"></div>
+      <div class="note" id="toolNote"></div>
+    </div>
+    <div class="inline">
+      <button id="undoBtn" disabled>Undo</button>
+      <button id="redoBtn" disabled>Redo</button>
+    </div>
+    <div class="label">Place</div>
+    <div class="chips" id="kindChips" role="group" aria-label="Filter">
+      <button data-kind="spawner" aria-pressed="true">Spawners</button>
+      <button data-kind="creature" aria-pressed="false">Creatures</button>
+      <button data-kind="all" aria-pressed="false">Everything</button>
+    </div>
+    <input type="search" id="prefabSearch" placeholder="Search 1,334 things">
+    <div class="rowlist" id="prefabList"></div>
+    <div class="note">Pick one, then click the map to place it. Or paste a String Forge string below the map to place that exact item.</div>
+  </section>
+
+  <section id="stageWrap" aria-label="Map">
+    <canvas id="stage"></canvas>
+    <div class="stagebar">
+      <button class="chip" id="townBtn">Go to town</button>
+      <button class="chip" id="topBtn">Top-down</button>
+      <button class="chip" id="gridBtn" aria-pressed="false">Chunk grid</button>
+      <button class="chip" id="diffBtn" aria-pressed="false">Show changes</button>
+    </div>
+    <div class="hud"><span class="coords" id="coords">—</span><span class="hint" id="hint"></span></div>
+    <div class="loading" id="loading">Loading the overworld…</div>
+  </section>
+
+  <section class="panel" id="side" aria-label="Selected"></section>
+
+  <section class="panel" id="out" aria-label="Map file">
+    <h2>Map file</h2>
+    <div class="outgrid">
+      <div class="field"><label class="label" for="mapName">Map name</label><input type="text" id="mapName" placeholder="Callum's Highlands" maxlength="60"></div>
+      <div class="field"><label class="label" for="mapUrl">Where players download it (link to the raw file)</label><input type="text" id="mapUrl" placeholder="https://raw.githubusercontent.com/you/maps/main/highlands.wfmap.json"></div>
+      <div class="outbtns">
+        <button class="primary" id="saveBtn">Save map file</button>
+        <button id="copyBtn">Copy map file</button>
+        <button id="loadBtn">Open a map file…</button>
+        <input type="file" id="fileIn" accept=".json,application/json" hidden>
+      </div>
+    </div>
+    <div class="stats" id="stats"></div>
+    <div class="field">
+      <label class="label" for="placeString">Place a String Forge item</label>
+      <div class="inline"><input type="text" id="placeString" placeholder="Paste a spawn string, then click the map" style="flex:1;min-width:0"><button id="placeStringBtn">Place it</button></div>
+    </div>
+    <div class="status" id="outStatus"></div>
+    <div class="note">Terrain edits are saved as brush strokes, so the mod repeats them on the game's full-detail ground (1 m apart; this preview is 4 m). Your work is kept in this browser until you clear it.</div>
+    <div class="inline"><button class="danger small" id="clearBtn">Start over</button></div>
+  </section>
+<footer class="note" style="grid-column:1/-1">Fan-made tool, not affiliated with Alta. Terrain heights come from A Township Tale's game files. Map files you save stay on your computer until you upload them somewhere.</footer>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<script>
+// ================================================================ world constants (from the game's MasterTerrainData)
+const N = 1025, SP = 4, ORIGIN = -2048, HMAX = 1000;      // preview grid: 1025 x 1025 points, 4 m apart
+const TOWN = [-800, 32];
+const $ = id => document.getElementById(id);
+const setStatus = (msg, cls = '') => { const s = $('outStatus'); s.textContent = msg; s.className = 'status ' + cls; };
+
+let BASE, H;                       // heights in metres, row-major [z][x]
+const state = { tool: 'raise', radius: 30, strength: 30, kind: 'spawner', place: null, sel: null, grid: false, diff: false };
+let strokes = [], objects = [], undoStack = [], redoStack = [], uid = 1;
+let PREFABS = {};
+
+// ================================================================ terrain brushes (the mods run exactly these on the full grid)
+// falloff f = (1 - (d/r)^2)^2 inside the brush.
+// raise/lower: h += / -= s * f            (s in metres per dab)
+// flatten:     h += (t - h) * min(1, k f) (k = strength 0..1, t = height where the stroke began)
+// smooth:      h += (b - h) * min(1, k f) (b = mean of the 9 heights at -4, 0, +4 m around the point, read before the dab)
+function dab(g, n, sp, op, x, z, r, s, k, t) {
+  const i0 = Math.max(0, Math.floor((x - r - ORIGIN) / sp)), i1 = Math.min(n - 1, Math.ceil((x + r - ORIGIN) / sp));
+  const j0 = Math.max(0, Math.floor((z - r - ORIGIN) / sp)), j1 = Math.min(n - 1, Math.ceil((z + r - ORIGIN) / sp));
+  if (i1 < i0 || j1 < j0) return null;
+  let snap = null, o = 0, pad = 0, w = 0;
+  if (op === 'smooth') {
+    o = Math.max(1, Math.round(4 / sp)); pad = o;
+    w = i1 - i0 + 1 + 2 * pad;
+    snap = new Float32Array(w * (j1 - j0 + 1 + 2 * pad));
+    for (let j = j0 - pad; j <= j1 + pad; j++) for (let i = i0 - pad; i <= i1 + pad; i++) {
+      const cj = Math.min(n - 1, Math.max(0, j)), ci = Math.min(n - 1, Math.max(0, i));
+      snap[(j - j0 + pad) * w + (i - i0 + pad)] = g[cj * n + ci];
+    }
+  }
+  const r2 = r * r;
+  for (let j = j0; j <= j1; j++) {
+    const dz = ORIGIN + j * sp - z;
+    for (let i = i0; i <= i1; i++) {
+      const dx = ORIGIN + i * sp - x, d2 = dx * dx + dz * dz;
+      if (d2 >= r2) continue;
+      const q = 1 - d2 / r2, f = q * q, idx = j * n + i;
+      let h = g[idx];
+      if (op === 'raise') h += s * f;
+      else if (op === 'lower') h -= s * f;
+      else if (op === 'flatten') h += (t - h) * Math.min(1, k * f);
+      else if (op === 'smooth') {
+        const si = i - i0 + pad, sj = j - j0 + pad; let b = 0;
+        for (let a = -1; a <= 1; a++) for (let c = -1; c <= 1; c++) b += snap[(sj + a * o) * w + si + c * o];
+        h += (b / 9 - h) * Math.min(1, k * f);
+      }
+      g[idx] = Math.min(HMAX, Math.max(0, h));
+    }
+  }
+  return [i0, i1, j0, j1];
+}
+const metresPerDab = () => 0.02 + state.strength / 100 * 1.2;   // raise/lower amount at the brush centre
+const fracPerDab = () => state.strength / 100 * 0.6;
+
+function heightAt(g, x, z) {
+  const fx = (x - ORIGIN) / SP, fz = (z - ORIGIN) / SP;
+  const i = Math.min(N - 2, Math.max(0, Math.floor(fx))), j = Math.min(N - 2, Math.max(0, Math.floor(fz)));
+  const u = Math.min(1, Math.max(0, fx - i)), v = Math.min(1, Math.max(0, fz - j));
+  const a = g[j * N + i], b = g[j * N + i + 1], c = g[(j + 1) * N + i], d = g[(j + 1) * N + i + 1];
+  return (a * (1 - u) + b * u) * (1 - v) + (c * (1 - u) + d * u) * v;
+}
+
+// ================================================================ 3D
+const canvas = $('stage');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
+renderer.outputEncoding = THREE.sRGBEncoding;
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x9fb4c0);
+scene.fog = new THREE.Fog(0x9fb4c0, 1500, 5200);
+const camera = new THREE.PerspectiveCamera(50, 1, 1, 9000);
+const controls = new THREE.OrbitControls(camera, canvas);
+controls.enableDamping = true; controls.maxPolarAngle = Math.PI * 0.495; controls.maxDistance = 5000; controls.minDistance = 8;
+scene.add(new THREE.HemisphereLight(0xdfeaf2, 0x3d3a2c, 0.75));
+const sun = new THREE.DirectionalLight(0xfff1d8, 0.95); sun.position.set(-0.5, 1, 0.35); scene.add(sun);
+
+let terrain, tPos, tNrm, tCol;
+function buildTerrain() {
+  const g = new THREE.BufferGeometry();
+  tPos = new Float32Array(N * N * 3); tNrm = new Float32Array(N * N * 3); tCol = new Float32Array(N * N * 3);
+  for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) { const k = (j * N + i) * 3; tPos[k] = ORIGIN + i * SP; tPos[k + 2] = ORIGIN + j * SP; }
+  const idx = new Uint32Array((N - 1) * (N - 1) * 6); let p = 0;
+  for (let j = 0; j < N - 1; j++) for (let i = 0; i < N - 1; i++) {
+    const a = j * N + i, b = a + 1, c = a + N, d = c + 1;
+    idx[p++] = a; idx[p++] = c; idx[p++] = b; idx[p++] = b; idx[p++] = c; idx[p++] = d;
+  }
+  g.setAttribute('position', new THREE.BufferAttribute(tPos, 3).setUsage(THREE.DynamicDrawUsage));
+  g.setAttribute('normal', new THREE.BufferAttribute(tNrm, 3).setUsage(THREE.DynamicDrawUsage));
+  g.setAttribute('color', new THREE.BufferAttribute(tCol, 3).setUsage(THREE.DynamicDrawUsage));
+  g.setIndex(new THREE.BufferAttribute(idx, 1));
+  g.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 300, 0), 3200);
+  terrain = new THREE.Mesh(g, new THREE.MeshLambertMaterial({ vertexColors: true }));
+  scene.add(terrain);
+  refresh(0, N - 1, 0, N - 1);
+}
+// colours: a game-like palette by height and steepness; "Show changes" tints raised ground warm and lowered ground cool
+const C = { deep: [0.20, 0.22, 0.20], grass: [0.35, 0.47, 0.22], grass2: [0.46, 0.53, 0.27], dirt: [0.47, 0.40, 0.29], rock: [0.48, 0.47, 0.45], snow: [0.88, 0.89, 0.9] };
+function shade(k, h, ny, d) {
+  let c;
+  if (h < 6) c = C.deep;
+  else {
+    const t = Math.min(1, h / 420);
+    c = [C.grass[0] + (C.grass2[0] - C.grass[0]) * t, C.grass[1] + (C.grass2[1] - C.grass[1]) * t, C.grass[2] + (C.grass2[2] - C.grass[2]) * t];
+    const steep = Math.min(1, Math.max(0, (0.93 - ny) / 0.25));
+    const dirt = Math.min(1, Math.max(0, (0.98 - ny) / 0.1)) * 0.5;
+    for (let q = 0; q < 3; q++) c[q] = c[q] * (1 - dirt) + C.dirt[q] * dirt;
+    for (let q = 0; q < 3; q++) c[q] = c[q] * (1 - steep) + C.rock[q] * steep;
+    if (h > 650) { const s = Math.min(1, (h - 650) / 120) * Math.max(0, ny - 0.6) / 0.4; for (let q = 0; q < 3; q++) c[q] = c[q] * (1 - s) + C.snow[q] * s; }
+  }
+  if (state.diff && Math.abs(d) > 0.05) {
+    const a = Math.min(0.85, Math.abs(d) / 12 + 0.25), tint = d > 0 ? [0.95, 0.55, 0.2] : [0.25, 0.5, 0.95];
+    c = c.map((v, q) => v * (1 - a) + tint[q] * a);
+  }
+  // to linear for the sRGB output
+  tCol[k] = Math.pow(c[0], 2.2); tCol[k + 1] = Math.pow(c[1], 2.2); tCol[k + 2] = Math.pow(c[2], 2.2);
+}
+function refresh(i0, i1, j0, j1) {
+  i0 = Math.max(0, i0 - 1); j0 = Math.max(0, j0 - 1); i1 = Math.min(N - 1, i1 + 1); j1 = Math.min(N - 1, j1 + 1);
+  for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+    const id = j * N + i, k = id * 3; tPos[k + 1] = H[id];
+    const hl = H[j * N + Math.max(0, i - 1)], hr = H[j * N + Math.min(N - 1, i + 1)];
+    const hd = H[Math.max(0, j - 1) * N + i], hu = H[Math.min(N - 1, j + 1) * N + i];
+    let nx = hl - hr, ny = 2 * SP, nz = hd - hu; const l = Math.hypot(nx, ny, nz); nx /= l; ny /= l; nz /= l;
+    tNrm[k] = nx; tNrm[k + 1] = ny; tNrm[k + 2] = nz;
+    shade(k, H[id], ny, H[id] - BASE[id]);
+  }
+  const g = terrain.geometry, off = j0 * N * 3, cnt = (j1 - j0 + 1) * N * 3;
+  for (const a of ['position', 'normal', 'color']) { const at = g.attributes[a]; at.updateRange.offset = off; at.updateRange.count = cnt; at.needsUpdate = true; }
+}
+
+// brush ring and chunk grid
+const ringGeo = new THREE.BufferGeometry(); ringGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(97 * 3), 3));
+const ring = new THREE.Line(ringGeo, new THREE.LineBasicMaterial({ color: 0xffffff, depthTest: false, transparent: true, opacity: 0.9 }));
+ring.renderOrder = 5; ring.visible = false; scene.add(ring);
+function drawRing(x, z) {
+  const a = ringGeo.attributes.position.array, r = state.radius;
+  for (let q = 0; q <= 96; q++) { const t = q / 96 * Math.PI * 2, px = x + Math.cos(t) * r, pz = z + Math.sin(t) * r; a[q * 3] = px; a[q * 3 + 1] = heightAt(H, px, pz) + 0.6; a[q * 3 + 2] = pz; }
+  ringGeo.attributes.position.needsUpdate = true; ring.visible = true;
+}
+let gridLines = null;
+function toggleGrid() {
+  state.grid = !state.grid; $('gridBtn').setAttribute('aria-pressed', String(state.grid));
+  if (gridLines) { scene.remove(gridLines); gridLines.geometry.dispose(); gridLines = null; }
+  if (!state.grid) return;
+  const pts = [];
+  for (let c = -2048; c <= 2048; c += 64) for (let s = -2048; s < 2048; s += 16) {
+    pts.push(c, heightAt(H, c, s) + 1, s, c, heightAt(H, c, s + 16) + 1, s + 16);
+    pts.push(s, heightAt(H, s, c) + 1, c, s + 16, heightAt(H, s + 16, c) + 1, c);
+  }
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+  gridLines = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.18 }));
+  scene.add(gridLines);
+}
+
+// object markers
+const pinGeo = new THREE.ConeGeometry(1, 3, 10); pinGeo.rotateX(Math.PI); pinGeo.translate(0, 1.5, 0);
+const headGeo = new THREE.SphereGeometry(1, 14, 10); headGeo.translate(0, 3.6, 0);
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim() || '#888';
+const MK = {};
+function markerMats() {
+  MK.spawner = new THREE.MeshLambertMaterial({ color: new THREE.Color(css('--mark')) });
+  MK.item = new THREE.MeshLambertMaterial({ color: new THREE.Color(css('--item')) });
+  MK.sel = new THREE.MeshBasicMaterial({ color: 0xffffff });
+}
+const markers = new THREE.Group(); scene.add(markers);
+const isSpawner = name => /spawn|population/i.test(name);
+const CREATURE = /^(babu|dais|wyrm|turabada|spriggull|gotera|phantom|dragonfly|firebug|wolf|bear|crab|golem|wisp|pigeon|mole|spider|skeleton|fern|death_fern|mother_fern|vine_attack)/i;
+function objY(o) { return o.ground ? heightAt(H, o.x, o.z) + (o.dy || 0) : o.y; }
+function rebuildMarkers() {
+  markers.clear();
+  for (const o of objects) {
+    const g = new THREE.Group();
+    const mat = state.sel === o.id ? MK.sel : isSpawner(o.prefab) ? MK.spawner : MK.item;
+    g.add(new THREE.Mesh(pinGeo, mat), new THREE.Mesh(headGeo, mat));
+    g.position.set(o.x, objY(o), o.z); g.userData.id = o.id;
+    markers.add(g);
+  }
+}
+
+function resize() {
+  const w = canvas.clientWidth, h = canvas.clientHeight, pr = renderer.getPixelRatio();
+  if (canvas.width !== Math.floor(w * pr) || canvas.height !== Math.floor(h * pr)) { renderer.setSize(w, h, false); camera.aspect = w / Math.max(1, h); camera.updateProjectionMatrix(); }
+}
+function loop() {
+  resize(); controls.update();
+  const px = 2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) / Math.max(1, canvas.clientHeight);
+  for (const m of markers.children) m.scale.setScalar(Math.max(0.6, 7 * px * camera.position.distanceTo(m.position)));
+  renderer.render(scene, camera);
+  requestAnimationFrame(loop);
+}
+function goTo(x, z, dist = 420) {
+  const y = heightAt(H, x, z);
+  controls.target.set(x, y, z);
+  camera.position.set(x + dist * 0.55, y + dist * 0.6, z + dist * 0.6);
+}
+
+// ---- picking: march the camera ray over the height grid (much faster than ray-testing two million triangles)
+const ndc = new THREE.Vector2(), ray = new THREE.Raycaster();
+function pickGround(cx, cy) {
+  const r = canvas.getBoundingClientRect();
+  ndc.set(((cx - r.left) / r.width) * 2 - 1, -((cy - r.top) / r.height) * 2 + 1);
+  ray.setFromCamera(ndc, camera);
+  const o = ray.ray.origin, d = ray.ray.direction;
+  let prev = 0, step = 2;
+  for (let t = 0; t < 9000; t += step) {
+    const x = o.x + d.x * t, z = o.z + d.z * t, y = o.y + d.y * t;
+    if (x < ORIGIN || z < ORIGIN || x > -ORIGIN || z > -ORIGIN) { if (t > 50 && (Math.abs(x) > 2600 || Math.abs(z) > 2600)) return null; prev = t; step = Math.max(2, t * 0.004); continue; }
+    if (y <= heightAt(H, x, z)) {
+      let a = prev, b = t;
+      for (let q = 0; q < 12; q++) { const m = (a + b) / 2; if (o.y + d.y * m <= heightAt(H, o.x + d.x * m, o.z + d.z * m)) b = m; else a = m; }
+      return new THREE.Vector3(o.x + d.x * b, o.y + d.y * b, o.z + d.z * b);
+    }
+    prev = t; step = Math.max(1, t * 0.004);
+  }
+  return null;
+}
+function pickMarker(cx, cy) {
+  const r = canvas.getBoundingClientRect(); let best = null, bd = 22; const v = new THREE.Vector3();
+  for (const m of markers.children) {
+    v.copy(m.position); v.y += 3.6 * m.scale.y; v.project(camera); if (v.z > 1) continue;
+    const d = Math.hypot(r.left + (v.x + 1) / 2 * r.width - cx, r.top + (1 - v.y) / 2 * r.height - cy);
+    if (d < bd) { bd = d; best = m.userData.id; }
+  }
+  return best;
+}
+
+// ---- pointer handling: brushes paint with the left button; right-drag (or the Look tool) moves the view
+let painting = null, dragging = null;
+canvas.addEventListener('pointerdown', e => {
+  if (e.button !== 0 || !H) return;
+  const brush = ['raise', 'lower', 'flatten', 'smooth'].includes(state.tool);
+  if (brush) {
+    const p = pickGround(e.clientX, e.clientY); if (!p) return;
+    controls.enabled = false; canvas.setPointerCapture(e.pointerId);
+    painting = { op: state.tool, r: state.radius, s: metresPerDab(), k: fracPerDab(), t: +heightAt(H, p.x, p.z).toFixed(2), pts: [], last: null };
+    paintAt(p);
+  } else if (state.tool === 'select') {
+    if (state.place) { const p = pickGround(e.clientX, e.clientY); if (p) placeObject(p); return; }
+    const id = pickMarker(e.clientX, e.clientY);
+    if (id != null) {
+      selectObj(id); const o = objects.find(q => q.id === id);
+      controls.enabled = false; canvas.setPointerCapture(e.pointerId);
+      dragging = { o, before: JSON.stringify(o), moved: false };
+    }
+  }
+}, true);
+canvas.addEventListener('pointermove', e => {
+  if (!H) return;
+  const p = pickGround(e.clientX, e.clientY);
+  $('coords').textContent = p ? `x ${p.x.toFixed(0)}  z ${p.z.toFixed(0)}  height ${p.y.toFixed(1)} m  ·  chunk ${Math.floor((p.x + 2048) / 64)}, ${Math.floor((p.z + 2048) / 64)}` : '—';
+  const brush = ['raise', 'lower', 'flatten', 'smooth'].includes(state.tool);
+  if (brush && p) drawRing(p.x, p.z); else ring.visible = false;
+  if (painting && p) paintAt(p);
+  if (dragging && p) { dragging.o.x = +p.x.toFixed(2); dragging.o.z = +p.z.toFixed(2); if (!dragging.o.ground) dragging.o.y = +p.y.toFixed(2); dragging.moved = true; rebuildMarkers(); }
+});
+function endPointer(e) {
+  if (painting) {
+    if (painting.pts.length) { const s = { op: painting.op, r: painting.r, s: +painting.s.toFixed(3), k: +painting.k.toFixed(3), t: painting.t, pts: painting.pts }; strokes.push(s); pushUndo({ type: 'stroke', stroke: s }); }
+    painting = null; afterChange();
+  }
+  if (dragging) {
+    if (dragging.moved) pushUndo({ type: 'edit', id: dragging.o.id, before: dragging.before, after: JSON.stringify(dragging.o) });
+    dragging = null; renderSide(); afterChange();
+  }
+  controls.enabled = true;
+}
+canvas.addEventListener('pointerup', endPointer);
+canvas.addEventListener('pointercancel', endPointer);
+canvas.addEventListener('pointerleave', () => { ring.visible = false; });
+function paintAt(p) {
+  const P = painting, x = +p.x.toFixed(2), z = +p.z.toFixed(2);
+  if (P.last && Math.hypot(x - P.last[0], z - P.last[1]) < P.r * 0.25) return;
+  P.last = [x, z]; P.pts.push([x, z]);
+  const box = dab(H, N, SP, P.op, x, z, P.r, P.s, P.k, P.t);
+  if (box) refresh(...box);
+  if (objects.some(o => o.ground)) rebuildMarkers();
+}
+
+// ================================================================ undo
+function pushUndo(a) { undoStack.push(a); redoStack = []; syncUndo(); }
+function syncUndo() { $('undoBtn').disabled = !undoStack.length; $('redoBtn').disabled = !redoStack.length; }
+function replayAll() {
+  H.set(BASE);
+  for (const s of strokes) for (const [x, z] of s.pts) dab(H, N, SP, s.op, x, z, s.r, s.s, s.k, s.t);
+  refresh(0, N - 1, 0, N - 1);
+}
+function applyAction(a, undo) {
+  if (a.type === 'stroke') {
+    if (undo) strokes.splice(strokes.lastIndexOf(a.stroke), 1); else strokes.push(a.stroke);
+    replayAll();
+  } else if (a.type === 'add') {
+    if (undo) objects = objects.filter(o => o.id !== a.obj.id); else objects.push(a.obj);
+  } else if (a.type === 'remove') {
+    if (undo) objects.splice(a.index, 0, a.obj); else objects = objects.filter(o => o.id !== a.obj.id);
+  } else if (a.type === 'edit') {
+    const i = objects.findIndex(o => o.id === a.id); if (i >= 0) objects[i] = JSON.parse(undo ? a.before : a.after);
+  }
+  rebuildMarkers(); renderSide(); afterChange();
+}
+$('undoBtn').onclick = () => { const a = undoStack.pop(); if (!a) return; applyAction(a, true); redoStack.push(a); syncUndo(); };
+$('redoBtn').onclick = () => { const a = redoStack.pop(); if (!a) return; applyAction(a, false); undoStack.push(a); syncUndo(); };
+document.addEventListener('keydown', e => {
+  if (e.target.matches('input, textarea, select')) return;
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); (e.shiftKey ? $('redoBtn') : $('undoBtn')).click(); }
+  else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') { e.preventDefault(); $('redoBtn').click(); }
+  else if ((e.key === 'Delete' || e.key === 'Backspace') && state.sel != null) { e.preventDefault(); removeObj(state.sel); }
+  else if (e.key === 'Escape') { state.place = null; renderPrefabs(); updateHint(); }
+});
+
+// ================================================================ objects
+function decodeHead(str) {   // first number of a spawn string = the prefab
+  const s = String(str).trim(); if (!/^\d+,\d+,[\d,|]+$/.test(s.replace(/\s+/g, ''))) return null;
+  return Number(s.split(',')[0]);
+}
+function placeObject(p) {
+  const pl = state.place;
+  const o = { id: uid++, prefab: pl.prefab, hash: pl.hash, x: +p.x.toFixed(2), z: +p.z.toFixed(2), y: +p.y.toFixed(2), ground: true, dy: 0, yaw: 0, scale: 1 };
+  if (pl.string) o.string = pl.string;
+  if (isSpawner(o.prefab)) Object.assign(o, { creature: '', max: 3, respawnMinutes: 10 });
+  objects.push(o); pushUndo({ type: 'add', obj: o });
+  state.sel = o.id;
+  if (pl.string) state.place = null;
+  rebuildMarkers(); renderSide(); renderPrefabs(); afterChange(); updateHint();
+}
+function selectObj(id) { state.sel = id; rebuildMarkers(); renderSide(); renderObjList(); }
+function removeObj(id) {
+  const i = objects.findIndex(o => o.id === id); if (i < 0) return;
+  const [o] = objects.splice(i, 1); pushUndo({ type: 'remove', obj: o, index: i });
+  if (state.sel === id) state.sel = null;
+  rebuildMarkers(); renderSide(); afterChange();
+}
+const HASH2NAME = {};
+const pretty = n => n.replace(/_\(\d+\)$/, '').replace(/_/g, ' ');
+function prefabMatches(n) {
+  if (state.kind === 'spawner') return isSpawner(n);
+  if (state.kind === 'creature') return CREATURE.test(n) && !isSpawner(n) && !/(meat|cooked|ripe|burnt|leg_|drumstick|egg|hide|leather|antler|skull|bone|tooth|nest)/i.test(n);
+  return true;
+}
+function renderPrefabs() {
+  const box = $('prefabList'); box.textContent = '';
+  const q = $('prefabSearch').value.trim().toLowerCase().replace(/\s+/g, '_');
+  const names = Object.keys(PREFABS).filter(n => prefabMatches(n) && (!q || n.toLowerCase().includes(q))).sort();
+  for (const n of names.slice(0, 300)) {
+    const r = document.createElement('div'); r.className = 'row' + (state.place && state.place.prefab === n ? ' sel' : ''); r.tabIndex = 0;
+    const d = document.createElement('span'); d.className = 'dot ' + (isSpawner(n) ? 'spawner' : 'item');
+    const t = document.createElement('span'); t.className = 'nm'; t.textContent = pretty(n);
+    r.append(d, t);
+    const pick = () => { state.place = state.place && state.place.prefab === n ? null : { prefab: n, hash: PREFABS[n] }; setTool('select', true); renderPrefabs(); updateHint(); };
+    r.onclick = pick; r.onkeydown = e => { if (e.key === 'Enter') pick(); };
+    box.append(r);
+  }
+  if (!names.length) { const p = document.createElement('div'); p.className = 'note'; p.textContent = 'Nothing matches.'; box.append(p); }
+  else if (names.length > 300) { const p = document.createElement('div'); p.className = 'note'; p.textContent = `Showing 300 of ${names.length}. Search to narrow it down.`; box.append(p); }
+}
+$('prefabSearch').oninput = renderPrefabs;
+document.querySelectorAll('#kindChips button').forEach(b => b.onclick = () => {
+  state.kind = b.dataset.kind; document.querySelectorAll('#kindChips button').forEach(x => x.setAttribute('aria-pressed', String(x === b))); renderPrefabs();
+});
+$('placeStringBtn').onclick = () => {
+  const s = $('placeString').value.trim().replace(/\s+/g, ''); const h = decodeHead(s);
+  if (h == null) { setStatus('That doesn’t look like a spawn string. Copy one from String Forge.', 'err'); return; }
+  const name = HASH2NAME[h] || `Prefab ${h}`;
+  state.place = { prefab: name, hash: h, string: s }; setTool('select', true); updateHint();
+  setStatus(`Click the map to place ${pretty(name)}.`, 'ok');
+};
+
+// ---- side panel: the selected object, or the list of placed ones
+function num(v, on, step = 'any') { const i = document.createElement('input'); i.type = 'number'; i.step = step; i.value = String(v); i.oninput = () => { const x = Number(i.value); if (i.value !== '' && Number.isFinite(x)) on(x); }; return i; }
+function renderSide() {
+  const side = $('side'); side.textContent = '';
+  const o = objects.find(q => q.id === state.sel);
+  if (!o) {
+    const h = document.createElement('h2'); h.textContent = 'Placed things'; side.append(h);
+    const list = document.createElement('div'); list.className = 'rowlist'; list.id = 'objList'; side.append(list);
+    renderObjList();
+    const n = document.createElement('p'); n.className = 'note';
+    n.textContent = 'Red pins are enemy spawners, blue pins are items and props. Choose Objects, then drag a pin to move it, or click one to edit it.';
+    side.append(n); return;
+  }
+  const h = document.createElement('h2'); h.textContent = pretty(o.prefab); side.append(h);
+  const meta = document.createElement('div'); meta.className = 'note mono'; meta.textContent = `prefab ${o.hash}` + (o.string ? ' · custom String Forge item' : ''); side.append(meta);
+  const before = JSON.stringify(o);
+  const commit = () => { pushUndo({ type: 'edit', id: o.id, before, after: JSON.stringify(o) }); };
+  let dirty = false;
+  const touch = () => { if (!dirty) { dirty = true; setTimeout(() => { commit(); dirty = false; }, 0); } rebuildMarkers(); afterChange(); };
+  const grid = document.createElement('div'); grid.className = 'xyz';
+  const lab = t => { const s = document.createElement('span'); s.className = 'label'; s.textContent = t; return s; };
+  grid.append(lab('Position'), num(o.x, v => { o.x = v; touch(); }), num(+objY(o).toFixed(2), v => { if (o.ground) o.dy = +(v - heightAt(H, o.x, o.z)).toFixed(2); else o.y = v; touch(); }), num(o.z, v => { o.z = v; touch(); }));
+  grid.append(lab('Turn (°)'), num(o.yaw, v => { o.yaw = v; touch(); }, 5), lab('Size'), num(o.scale, v => { o.scale = Math.max(0.05, v); touch(); }, 0.1));
+  side.append(grid);
+  const c = document.createElement('label'); c.className = 'check';
+  const cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = !!o.ground;
+  cb.onchange = () => { if (cb.checked) { o.dy = +(objY(o) - heightAt(H, o.x, o.z)).toFixed(2); o.ground = true; } else { o.y = +objY(o).toFixed(2); o.ground = false; } touch(); };
+  c.append(cb, document.createTextNode('Stay on the ground when the terrain changes')); side.append(c);
+  if (isSpawner(o.prefab)) {
+    const l = document.createElement('div'); l.className = 'label'; l.textContent = 'Spawner'; side.append(l);
+    const f1 = document.createElement('div'); f1.className = 'field';
+    const s1 = document.createElement('label'); s1.className = 'note'; s1.htmlFor = 'creatureSel'; s1.textContent = 'What it spawns (leave on "Spawner’s own" to keep the game’s setup)';
+    const sel = document.createElement('select'); sel.id = 'creatureSel';
+    const o0 = document.createElement('option'); o0.value = ''; o0.textContent = 'Spawner’s own'; sel.append(o0);
+    for (const n of Object.keys(PREFABS).filter(n => CREATURE.test(n) && !isSpawner(n) && !/(meat|cooked|ripe|burnt|leg_|drumstick|egg|hide|leather|antler|skull|bone|tooth|nest)/i.test(n)).sort()) {
+      const op = document.createElement('option'); op.value = n; op.textContent = pretty(n); sel.append(op);
+    }
+    sel.value = o.creature || ''; sel.onchange = () => { o.creature = sel.value; touch(); };
+    f1.append(s1, sel); side.append(f1);
+    const g2 = document.createElement('div'); g2.className = 'xyz';
+    g2.append(lab('Max alive'), num(o.max ?? 3, v => { o.max = Math.max(1, Math.round(v)); touch(); }, 1), lab('Respawn (min)'), num(o.respawnMinutes ?? 10, v => { o.respawnMinutes = Math.max(0, v); touch(); }, 1));
+    side.append(g2);
+  }
+  const bar = document.createElement('div'); bar.className = 'inline';
+  const back = document.createElement('button'); back.textContent = 'Done'; back.onclick = () => { state.sel = null; rebuildMarkers(); renderSide(); };
+  const dup = document.createElement('button'); dup.textContent = 'Duplicate'; dup.onclick = () => { const n = { ...o, id: uid++, x: o.x + 4, z: o.z + 4 }; objects.push(n); pushUndo({ type: 'add', obj: n }); selectObj(n.id); afterChange(); };
+  const rm = document.createElement('button'); rm.className = 'danger'; rm.textContent = 'Remove'; rm.onclick = () => removeObj(o.id);
+  bar.append(back, dup, rm); side.append(bar);
+}
+function renderObjList() {
+  const list = $('objList'); if (!list) return; list.textContent = '';
+  if (!objects.length) { const p = document.createElement('div'); p.className = 'note'; p.textContent = 'Nothing placed yet. Pick something on the left and click the map.'; list.append(p); return; }
+  for (const o of objects) {
+    const r = document.createElement('div'); r.className = 'row' + (state.sel === o.id ? ' sel' : ''); r.tabIndex = 0;
+    const d = document.createElement('span'); d.className = 'dot ' + (isSpawner(o.prefab) ? 'spawner' : 'item');
+    const t = document.createElement('span'); t.className = 'nm'; t.textContent = pretty(o.prefab);
+    const c = document.createElement('small'); c.textContent = `${o.x.toFixed(0)}, ${o.z.toFixed(0)}`;
+    r.append(d, t, c);
+    const go = () => { selectObj(o.id); goTo(o.x, o.z, 120); };
+    r.onclick = go; r.onkeydown = e => { if (e.key === 'Enter') go(); };
+    list.append(r);
+  }
+}
+
+// ================================================================ tools
+const NOTES = {
+  view: 'Drag to turn, right-drag to slide, scroll to zoom.',
+  raise: 'Drag on the map to build up ground. Right-drag moves the view.',
+  lower: 'Drag on the map to dig down. Right-drag moves the view.',
+  flatten: 'Drag to level ground to the height where you started.',
+  smooth: 'Drag to soften bumps and sharp edges.',
+  select: 'Click a pin to edit it, drag a pin to move it. Pick something on the left to place it.',
+};
+function setTool(t, keepPlace) {
+  state.tool = t; if (!keepPlace) state.place = null;
+  document.querySelectorAll('.tool').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.tool === t)));
+  $('brushBox').style.opacity = ['raise', 'lower', 'flatten', 'smooth'].includes(t) ? '1' : '0.5';
+  $('toolNote').textContent = NOTES[t];
+  controls.mouseButtons.LEFT = t === 'view' || t === 'select' ? THREE.MOUSE.ROTATE : THREE.MOUSE.ROTATE;
+  if (!keepPlace) renderPrefabs();
+  updateHint();
+}
+function updateHint() {
+  $('hint').textContent = state.place ? `Click to place ${pretty(state.place.prefab)} · Esc to stop` : '';
+  canvas.style.cursor = state.place ? 'copy' : ['raise', 'lower', 'flatten', 'smooth'].includes(state.tool) ? 'crosshair' : '';
+}
+document.querySelectorAll('.tool').forEach(b => b.onclick = () => setTool(b.dataset.tool));
+const sync = () => { state.radius = +$('radius').value; state.strength = +$('strength').value; $('radiusOut').textContent = state.radius + ' m'; $('strengthOut').textContent = state.strength + '%'; };
+$('radius').oninput = sync; $('strength').oninput = sync; sync();
+$('townBtn').onclick = () => goTo(...TOWN);
+$('topBtn').onclick = () => { const t = controls.target; camera.position.set(t.x, t.y + Math.max(300, camera.position.distanceTo(t)), t.z + 0.01); };
+$('gridBtn').onclick = toggleGrid;
+$('diffBtn').onclick = () => { state.diff = !state.diff; $('diffBtn').setAttribute('aria-pressed', String(state.diff)); refresh(0, N - 1, 0, N - 1); };
+
+// ================================================================ map file
+function mapFile() {
+  return {
+    format: 'worldforge-map', version: 1,
+    name: $('mapName').value.trim() || 'Untitled map', url: $('mapUrl').value.trim(),
+    terrain: { base: 'MasterTerrainData', origin: [ORIGIN, ORIGIN], size: 4096, heightMax: HMAX,
+      strokes: strokes.map(s => ({ op: s.op, r: s.r, s: s.s, k: s.k, t: s.t, pts: s.pts })) },
+    objects: objects.map(o => {
+      const r = { prefab: o.prefab, hash: o.hash, pos: [o.x, +objY(o).toFixed(2), o.z], ground: !!o.ground, dy: o.dy || 0, yaw: o.yaw || 0, scale: o.scale ?? 1 };
+      if (o.string) r.string = o.string;
+      if (isSpawner(o.prefab)) Object.assign(r, { creature: o.creature || '', max: o.max ?? 3, respawnMinutes: o.respawnMinutes ?? 10 });
+      return r;
+    }),
+  };
+}
+function loadMap(m) {
+  if (!m || m.format !== 'worldforge-map') throw new Error('This isn’t a WorldForge map file.');
+  strokes = (m.terrain?.strokes || []).map(s => ({ op: s.op, r: +s.r, s: +s.s, k: +s.k, t: +s.t, pts: (s.pts || []).map(p => [+p[0], +p[1]]) }));
+  objects = (m.objects || []).map(o => ({ id: uid++, prefab: o.prefab, hash: o.hash, x: o.pos[0], y: o.pos[1], z: o.pos[2], ground: !!o.ground, dy: o.dy || 0, yaw: o.yaw || 0, scale: o.scale ?? 1,
+    ...(o.string ? { string: o.string } : {}), ...(o.creature != null ? { creature: o.creature, max: o.max, respawnMinutes: o.respawnMinutes } : {}) }));
+  $('mapName').value = m.name || ''; $('mapUrl').value = m.url || '';
+  undoStack = []; redoStack = []; syncUndo(); state.sel = null;
+  replayAll(); rebuildMarkers(); renderSide(); afterChange();
+}
+const fileName = () => (($('mapName').value.trim() || 'map').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'map') + '.wfmap.json';
+let downloads = null;
+$('saveBtn').onclick = async () => {
+  const text = JSON.stringify(mapFile());
+  try {
+    if (downloads) { await downloads.save({ filename: fileName(), data: text }); setStatus('Saved ' + fileName() + '.', 'ok'); return; }
+  } catch (e) { setStatus('The download didn’t happen (' + (e?.message || e?.code || e) + '). Use Copy map file instead.', 'err'); return; }
+  try {
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type: 'application/json' })); a.download = fileName();
+    document.body.append(a); a.click(); a.remove(); setStatus('Saved ' + fileName() + '.', 'ok');
+  } catch { setStatus('Saving isn’t allowed here. Use Copy map file and paste it into a file.', 'err'); }
+};
+$('copyBtn').onclick = async () => {
+  const text = JSON.stringify(mapFile());
+  try { await navigator.clipboard.writeText(text); setStatus('Map file copied. Paste it into a file named ' + fileName() + '.', 'ok'); }
+  catch { setStatus('Couldn’t copy here. Save the map file instead.', 'err'); }
+};
+$('loadBtn').onclick = () => $('fileIn').click();
+$('fileIn').onchange = async () => {
+  const f = $('fileIn').files[0]; if (!f) return;
+  try { loadMap(JSON.parse(await f.text())); setStatus('Opened ' + f.name + '.', 'ok'); } catch (e) { setStatus('That file didn’t open: ' + e.message, 'err'); }
+  $('fileIn').value = '';
+};
+document.addEventListener('paste', e => {
+  if (e.target.matches('input, textarea')) return;
+  const t = e.clipboardData?.getData('text') || '';
+  if (t.includes('"worldforge-map"')) { try { loadMap(JSON.parse(t)); setStatus('Map pasted in.', 'ok'); } catch (er) { setStatus('That map didn’t open: ' + er.message, 'err'); } }
+});
+let clearArmed = false;
+$('clearBtn').onclick = () => {
+  if (!clearArmed) { clearArmed = true; $('clearBtn').textContent = 'Click again to clear everything'; setTimeout(() => { clearArmed = false; $('clearBtn').textContent = 'Start over'; }, 3000); return; }
+  clearArmed = false; $('clearBtn').textContent = 'Start over';
+  loadMap({ format: 'worldforge-map', terrain: { strokes: [] }, objects: [] }); setStatus('Cleared.', 'ok');
+};
+function afterChange() {
+  const dabs = strokes.reduce((a, s) => a + s.pts.length, 0);
+  const sp = objects.filter(o => isSpawner(o.prefab)).length;
+  const size = JSON.stringify(mapFile()).length;
+  $('stats').innerHTML = '';
+  for (const [k, v] of [['Brush strokes', strokes.length], ['Brush dabs', dabs], ['Spawners', sp], ['Other things', objects.length - sp], ['File size', size > 1e6 ? (size / 1e6).toFixed(1) + ' MB' : Math.ceil(size / 1024) + ' KB']]) {
+    const s = document.createElement('span'); const b = document.createElement('b'); b.textContent = v; s.append(k + ' ', b); $('stats').append(s);
+  }
+  try { localStorage.setItem('worldforge.draft', JSON.stringify(mapFile())); } catch {}
+}
+$('mapName').oninput = afterChange; $('mapUrl').oninput = afterChange;
+
+// ================================================================ boot
+async function boot() {
+  markerMats();
+  const [t, p] = await Promise.all([fetch('heights.b64.txt').then(r => { if (!r.ok) throw new Error('heights ' + r.status); return r.text(); }), fetch('prefabs.json').then(r => r.json())]);
+  const bin = atob(t.trim()), u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+  const raw = new Uint16Array(u.buffer);
+  BASE = new Float32Array(N * N); for (let i = 0; i < N * N; i++) BASE[i] = raw[i] / 32766 * HMAX;
+  H = new Float32Array(BASE);
+  PREFABS = p; for (const [n, h] of Object.entries(p)) HASH2NAME[h] = n;
+  buildTerrain();
+  setTool('raise');
+  let draft = null; try { draft = JSON.parse(localStorage.getItem('worldforge.draft') || 'null'); } catch {}
+  if (draft && (draft.terrain?.strokes?.length || draft.objects?.length)) { try { loadMap(draft); setStatus('Picked up where you left off.', 'ok'); } catch {} }
+  else afterChange();
+  renderPrefabs(); renderSide();
+  goTo(...TOWN, 700);
+  $('loading').hidden = true;
+  requestAnimationFrame(loop);
+  try { downloads = await window.claude?.use?.('downloads'); } catch { downloads = null; }
+}
+boot().catch(e => { $('loading').textContent = 'The map didn’t load: ' + e.message; });
+</script>
+
+</body>
+</html>

@@ -1,0 +1,49 @@
+# WorldForge
+
+A map editor for **A Township Tale** servers. Reshape the overworld, place objects and enemy spawners, and save a small map file that the WorldForge server mod loads.
+
+**Open the editor:** https://treble66.github.io/World-forge/ (once GitHub Pages is turned on for this repository).
+
+## Using the editor
+
+- **Raise, Lower, Flatten, Smooth**: drag on the map with the left mouse button. Right-drag moves the view, scroll zooms.
+- **Objects**: pick a spawner, a creature or any spawnable thing on the left, then click the map. Drag a pin to move it; click it to turn, resize or set what a spawner spawns. You can also paste a [String Forge](https://treble66.github.io/string-forge/) spawn string to place that exact item.
+- **Show changes** tints raised ground orange and lowered ground blue. **Chunk grid** shows the game's 64 m chunks.
+- **Save map file** gives you a `.wfmap.json` file. Your work is also kept in your browser until you press *Start over*.
+
+Terrain edits are stored as brush strokes, so the mod repeats them on the game's full-detail ground (1 m apart; the editor preview is 4 m apart).
+
+## Sharing a map
+
+Put the map file somewhere players can download it, for example the `maps/` folder of a GitHub repository, and paste its *raw* link into **Where players download it** before saving. Players with the WorldForge mod download it automatically when they join your server.
+
+## Map file format (`worldforge-map`, version 1)
+
+```json
+{
+  "format": "worldforge-map", "version": 1, "name": "…", "url": "…",
+  "terrain": { "base": "MasterTerrainData", "origin": [-2048, -2048], "size": 4096, "heightMax": 1000,
+               "strokes": [ { "op": "raise", "r": 30, "s": 0.38, "k": 0.18, "t": 128.6, "pts": [[x, z], …] } ] },
+  "objects": [ { "prefab": "…", "hash": 0, "pos": [x, y, z], "ground": true, "dy": 0, "yaw": 0, "scale": 1,
+                 "string": "optional spawn string", "creature": "", "max": 3, "respawnMinutes": 10 } ]
+}
+```
+
+Brush maths, in world metres (each point in the brush, dabs applied in order):
+
+- falloff `f = (1 - (d/r)^2)^2`
+- raise / lower: `h ± s·f`
+- flatten: `h + (t - h)·min(1, k·f)`
+- smooth: `h + (b - h)·min(1, k·f)`, where `b` is the mean of the 9 heights at −4, 0, +4 m around the point, read before the dab
+- heights are clamped to 0–1000 m
+
+## The game's terrain
+
+The overworld ground is one Unity terrain, 4097 × 4097 points 1 m apart, placed at (−2048, 0, −2048), heights 0–1000 m. `tools/export_terrain.py` reads it from the game files (needs `py -m pip install UnityPy`).
+
+## Status
+
+- Editor: working.
+- Server mod and player mod (PC and Quest): in progress.
+
+Fan-made, not affiliated with Alta.
