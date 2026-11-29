@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="description" content="Reshape A Township Tale's overworld, place objects and spawners, and save a map file for the WorldForge server mod.">
+<meta property="og:image" content="thumb.jpg">
 <title>WorldForge</title>
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -168,6 +169,7 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
       <button class="chip" id="topBtn">Top-down</button>
       <button class="chip" id="gridBtn" aria-pressed="false">Chunk grid</button>
       <button class="chip" id="diffBtn" aria-pressed="false">Show changes</button>
+      <button class="chip" id="sceneryBtn" aria-pressed="true">Buildings &amp; trees</button>
     </div>
     <div class="hud"><span class="coords" id="coords">—</span><span class="hint" id="hint"></span></div>
     <div class="loading" id="loading">Loading the overworld…</div>
@@ -196,7 +198,7 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
     <div class="note">Terrain edits are saved as brush strokes, so the mod repeats them on the game's full-detail ground (1 m apart; this preview is 4 m). Your work is kept in this browser until you clear it.</div>
     <div class="inline"><button class="danger small" id="clearBtn">Start over</button></div>
   </section>
-<footer class="note" style="grid-column:1/-1">Fan-made tool, not affiliated with Alta. Terrain heights come from A Township Tale's game files. Map files you save stay on your computer until you upload them somewhere.</footer>
+<footer class="note" style="grid-column:1/-1">Fan-made tool, not affiliated with Alta. Terrain, buildings and part models come from A Township Tale's game files; the spawn-string format is as documented by att-string-transcoder (MIT). Map files you save stay on your computer until you upload them somewhere.</footer>
 </div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
@@ -370,14 +372,155 @@ const markers = new THREE.Group(); scene.add(markers);
 const isSpawner = name => /spawn|population/i.test(name);
 const CREATURE = /^(babu|dais|wyrm|turabada|spriggull|gotera|phantom|dragonfly|firebug|wolf|bear|crab|golem|wisp|pigeon|mole|spider|skeleton|fern|death_fern|mother_fern|vine_attack)/i;
 function objY(o) { return o.ground ? heightAt(H, o.x, o.z) + (o.dy || 0) : o.y; }
+// ---------------------------------------------------------------- the world's own scenery (low-detail models, 256 m tiles)
+const scenery = new THREE.Group(); scene.add(scenery);
+const sceneryMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+async function loadScenery() {
+  let idx;
+  try { idx = await fetch('world/index.json').then(r => { if (!r.ok) throw 0; return r.json(); }); } catch { $('sceneryBtn').hidden = true; return; }
+  // nearest tiles to the town first
+  const tiles = idx.tiles.slice().sort((a, b) => {
+    const d = t => Math.hypot(idx.origin + (t.x + 0.5) * idx.tile - controls.target.x, idx.origin + (t.z + 0.5) * idx.tile - controls.target.z);
+    return d(a) - d(b);
+  });
+  for (const t of tiles) {
+    try {
+      const buf = b64buf(await fetch('world/' + t.file).then(r => r.text()));
+      let o = 0;
+      const q = new Int16Array(buf, o, t.verts * 3); o += t.verts * 6;
+      const col = new Uint8Array(buf, o, t.verts * 3); o += t.verts * 3; o += (4 - o % 4) % 4;
+      const idxArr = t.big ? new Uint32Array(buf, o, t.tris * 3) : new Uint16Array(buf, o, t.tris * 3);
+      const pos = new Float32Array(t.verts * 3);
+      for (let i = 0; i < pos.length; i++) { const k = i % 3; pos[i] = (q[i] + 32768) / 65535 * t.span[k] + t.lo[k]; }
+      const lin = new Float32Array(t.verts * 3);
+      for (let i = 0; i < lin.length; i++) lin[i] = Math.pow(col[i] / 255, 2.2);
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+      g.setAttribute('color', new THREE.BufferAttribute(lin, 3));
+      g.setIndex(new THREE.BufferAttribute(idxArr, 1));
+      g.computeVertexNormals(); g.computeBoundingSphere();
+      scenery.add(new THREE.Mesh(g, sceneryMat));
+    } catch {}
+  }
+}
+$('sceneryBtn').onclick = () => { scenery.visible = !scenery.visible; $('sceneryBtn').setAttribute('aria-pressed', String(scenery.visible)); };
+
+// ---------------------------------------------------------------- real models for placed things (the String Forge model data)
+let CAT = null, BLOB = null, ATT = null;
+const MCHUNKS = {}, mchunkLoading = {}, geoCache = {}, gmatCache = {};
+const b64buf = t => { const s = atob(t.trim()), u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); return u.buffer; };
+async function loadModels() {
+  try {
+    const [c, b] = await Promise.all([fetch('catalog.json').then(r => r.json()), fetch('models.b64.txt').then(r => r.text())]);
+    CAT = c; BLOB = b64buf(b);
+    try { ATT = await import('./attstring.js'); } catch { ATT = null; }
+    rebuildMarkers();
+  } catch { CAT = null; }
+}
+function loadMChunk(i) {
+  if (mchunkLoading[i]) return;
+  mchunkLoading[i] = fetch(`models/chunk${i}.b64.txt`).then(r => { if (!r.ok) throw 0; return r.text(); })
+    .then(t => { MCHUNKS[i] = b64buf(t); }, () => { MCHUNKS[i] = null; })
+    .then(() => { for (const k of Object.keys(geoCache)) if (geoCache[k] === 'wait') delete geoCache[k]; rebuildMarkers(); });
+}
+const KIND_COL = { wood: [0.50, 0.36, 0.22], metal: [0.62, 0.63, 0.66], leather: [0.42, 0.29, 0.20], fabric: [0.70, 0.62, 0.45], other: [0.62, 0.61, 0.58] };
+function groupMat(gid) {
+  if (gmatCache[gid]) return gmatCache[gid];
+  const g = CAT.groups[gid] || {};
+  const mix = (a, b, t) => a.map((v, i) => v + (b[i] - v) * t);
+  let c = KIND_COL[g.kind] || KIND_COL.other;
+  if (g.type === 'metal' && g.a && g.b) c = mix(g.a, g.b, 0.65);
+  else if (g.type === 'ramp' && g.a && g.b) c = mix(g.a, g.b, 0.6);
+  else if (g.type === 'ramp3' && g.c1) c = g.c1;
+  else if (g.color && !(g.tex && g.color.every(v => v > 0.9))) c = g.color;
+  const col = new THREE.Color().setRGB(c[0], c[1], c[2]).convertSRGBToLinear();
+  return (gmatCache[gid] = new THREE.MeshLambertMaterial({ color: col }));
+}
+function partGeometry(name) {
+  if (geoCache[name] === 'wait') return 'wait';
+  if (geoCache[name] !== undefined) return geoCache[name];
+  const e = CAT.parts[name] && CAT.parts[name].mesh;
+  if (!e) return (geoCache[name] = null);
+  let buf = BLOB;
+  if (e.chunk != null) {
+    if (MCHUNKS[e.chunk] === undefined) { loadMChunk(e.chunk); geoCache[name] = 'wait'; return 'wait'; }
+    buf = MCHUNKS[e.chunk]; if (!buf) return (geoCache[name] = null);
+  }
+  let o = e.off; const al = () => { o += (4 - (o % 4)) % 4; };
+  const q = new Int16Array(buf, o, e.verts * 3); o += e.verts * 6; al();
+  const n = new Int8Array(buf, o, e.verts * 3); o += e.verts * 3; al();
+  o += e.verts * 8; al();            // uv (not needed for flat colours)
+  o += e.verts * 8; al();            // atlas rectangles
+  const idx = e.big ? new Uint32Array(buf, o, e.tris * 3) : new Uint16Array(buf, o, e.tris * 3);
+  const pos = new Float32Array(e.verts * 3), nrm = new Float32Array(e.verts * 3);
+  for (let i = 0; i < e.verts * 3; i++) { const k = i % 3; pos[i] = (q[i] + 32768) / 65535 * e.span[k] + e.lo[k]; nrm[i] = n[i] / 127; }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.BufferAttribute(nrm, 3));
+  g.setIndex(new THREE.BufferAttribute(e.big ? new Uint32Array(idx) : new Uint16Array(idx), 1));
+  e.groups.forEach(([start, count], i) => g.addGroup(start, count, i));
+  g.computeBoundingBox();
+  return (geoCache[name] = g);
+}
+function partMesh(name) {
+  const g = partGeometry(name);
+  if (!g || g === 'wait') return null;
+  return new THREE.Mesh(g, CAT.parts[name].mesh.groups.map(([, , gid]) => groupMat(gid)));
+}
+// a String Forge string: the whole tree of parts, each in its slot
+const slotBase = n => n.replace(/^(Slot|Insert)_/, '').replace(/_\(\d+\)$/, '').toLowerCase().replace(/[^a-z0-9]/g, '').replace(/(craft|deco)$/, '');
+function compatible(slotName, part) {
+  const ins = CAT.parts[part].inserts; if (!ins.length) return null;
+  const sb = slotBase(slotName); if (sb === 'multi') return ins[0];
+  return ins.find(i => slotBase(i.name) === sb) || null;
+}
+const M4 = a => new THREE.Matrix4().fromArray(a);
+function assemble(p, world, group, root) {
+  const name = HASH2NAME[p.hash]; if (!name || !CAT.parts[name]) return;
+  const m = partMesh(name);
+  if (m) { m.matrixAutoUpdate = false; m.matrix.copy(world); group.add(m); }
+  const slots = CAT.parts[name].slots, used = new Set();
+  for (const ch of p.children || []) {
+    const s = slots.find(x => x.hash === ch.parentHash && !used.has(x.key)); if (!s) continue; used.add(s.key);
+    const cname = HASH2NAME[ch.prefab.hash]; if (!cname || !CAT.parts[cname]) continue;
+    const sw = s.m ? world.clone().multiply(M4(s.m)) : world.clone();
+    const c = ch.prefab;
+    sw.multiply(new THREE.Matrix4().compose(new THREE.Vector3(...c.position), new THREE.Quaternion(...c.rotation).normalize(), new THREE.Vector3().setScalar(c.scale || 1)));
+    const ins = compatible(s.name, cname) || CAT.parts[cname].inserts[0];
+    assemble(c, ins && ins.m ? sw.multiply(M4(ins.m).invert()) : sw, group, false);
+  }
+}
+function modelFor(o) {
+  if (!CAT) return null;
+  const g = new THREE.Group();
+  if (o.string && ATT) {
+    try {
+      const p = ATT.decode(o.string);
+      assemble(p, new THREE.Matrix4().makeRotationFromQuaternion(new THREE.Quaternion(...p.rotation).normalize()), g, true);
+    } catch {}
+  } else if (CAT.parts[o.prefab]) {
+    const m = partMesh(o.prefab); if (m) g.add(m);
+  }
+  if (!g.children.length) return null;
+  g.rotation.y = THREE.MathUtils.degToRad(o.yaw || 0);
+  g.scale.setScalar(o.scale ?? 1);
+  return g;
+}
+
+// each placed thing: its model at real size, plus a pin (kept a readable size on screen) floating just above it
 function rebuildMarkers() {
   markers.clear();
   for (const o of objects) {
-    const g = new THREE.Group();
+    const holder = new THREE.Group();
+    holder.position.set(o.x, objY(o), o.z); holder.userData.id = o.id;
+    const model = modelFor(o);
+    let top = 0;
+    if (model) { holder.add(model); model.updateMatrixWorld(true); const b = new THREE.Box3().setFromObject(model); top = Math.max(0, b.max.y - holder.position.y); }
     const mat = state.sel === o.id ? MK.sel : isSpawner(o.prefab) ? MK.spawner : MK.item;
-    g.add(new THREE.Mesh(pinGeo, mat), new THREE.Mesh(headGeo, mat));
-    g.position.set(o.x, objY(o), o.z); g.userData.id = o.id;
-    markers.add(g);
+    const pin = new THREE.Group(); pin.add(new THREE.Mesh(pinGeo, mat), new THREE.Mesh(headGeo, mat));
+    pin.position.y = top + (model ? 0.3 : 0); pin.userData.pin = true;
+    holder.add(pin); holder.userData.pinObj = pin;
+    markers.add(holder);
   }
 }
 
@@ -388,7 +531,7 @@ function resize() {
 function loop() {
   resize(); controls.update();
   const px = 2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) / Math.max(1, canvas.clientHeight);
-  for (const m of markers.children) m.scale.setScalar(Math.max(0.6, 7 * px * camera.position.distanceTo(m.position)));
+  for (const m of markers.children) { const pin = m.userData.pinObj; pin.scale.setScalar(Math.max(0.08, 5 * px * camera.position.distanceTo(m.position))); }
   renderer.render(scene, camera);
   requestAnimationFrame(loop);
 }
@@ -421,7 +564,7 @@ function pickGround(cx, cy) {
 function pickMarker(cx, cy) {
   const r = canvas.getBoundingClientRect(); let best = null, bd = 22; const v = new THREE.Vector3();
   for (const m of markers.children) {
-    v.copy(m.position); v.y += 3.6 * m.scale.y; v.project(camera); if (v.z > 1) continue;
+    const pin = m.userData.pinObj; v.copy(m.position); v.y += pin.position.y + 3.6 * pin.scale.y; v.project(camera); if (v.z > 1) continue;
     const d = Math.hypot(r.left + (v.x + 1) / 2 * r.width - cx, r.top + (1 - v.y) / 2 * r.height - cy);
     if (d < bd) { bd = d; best = m.userData.id; }
   }
@@ -748,6 +891,7 @@ async function boot() {
   else afterChange();
   renderPrefabs(); renderSide();
   goTo(...TOWN, 700);
+  loadModels(); loadScenery();
   $('loading').hidden = true;
   requestAnimationFrame(loop);
   try { downloads = await window.claude?.use?.('downloads'); } catch { downloads = null; }

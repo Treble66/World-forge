@@ -8,7 +8,8 @@ A map editor for **A Township Tale** servers. Reshape the overworld, place objec
 
 - **Raise, Lower, Flatten, Smooth**: drag on the map with the left mouse button. Right-drag moves the view, scroll zooms.
 - **Objects**: pick a spawner, a creature or any spawnable thing on the left, then click the map. Drag a pin to move it; click it to turn, resize or set what a spawner spawns. You can also paste a [String Forge](https://treble66.github.io/string-forge/) spawn string to place that exact item.
-- **Show changes** tints raised ground orange and lowered ground blue. **Chunk grid** shows the game's 64 m chunks.
+- **Show changes** tints raised ground orange and lowered ground blue. **Chunk grid** shows the game's 64 m chunks. **Buildings & trees** shows the world's own scenery as low-detail models.
+- Placed things show as their real models (from String Forge), with a pin above them.
 - **Save map file** gives you a `.wfmap.json` file. Your work is also kept in your browser until you press *Start over*.
 
 Terrain edits are stored as brush strokes, so the mod repeats them on the game's full-detail ground (1 m apart; the editor preview is 4 m apart).
@@ -39,7 +40,7 @@ Brush maths, in world metres (each point in the brush, dabs applied in order):
 
 ## The game's terrain
 
-The overworld ground is one Unity terrain, 4097 × 4097 points 1 m apart, placed at (−2048, 0, −2048), heights 0–1000 m. `tools/export_terrain.py` reads it from the game files (needs `py -m pip install UnityPy`).
+The overworld ground is one Unity terrain, 4097 × 4097 points 1 m apart, placed at (−2048, 0, −2048), heights 0–1000 m. `tools/export_terrain.py` reads it from the game files (needs `py -m pip install UnityPy`). `tools/export_world.py` exports the lowest level of detail of every map piece, and `tools/pack_world.py` packs that into the 256 m tiles in `world/`.
 
 ## Status
 
