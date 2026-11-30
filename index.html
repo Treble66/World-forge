@@ -101,6 +101,8 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
 .row.sel { background: color-mix(in srgb, var(--accent) 22%, transparent); }
 .row .nm { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1; }
 .row small { color: var(--muted); font-family: var(--mono); font-size: 11px; }
+.row .thumb { width: 40px; height: 40px; flex: none; border-radius: 6px; background: var(--stage); object-fit: contain; }
+.row .thumb.none { display: grid; place-items: center; color: var(--stage-ink); font-size: 10px; opacity: .7; }
 .dot { width: 9px; height: 9px; border-radius: 50%; flex: none; }
 .dot.spawner { background: var(--mark); } .dot.item { background: var(--item); }
 .chips { display: flex; gap: 4px; flex-wrap: wrap; }
@@ -535,6 +537,7 @@ function loop() {
   const px = 2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) / Math.max(1, canvas.clientHeight);
   for (const m of markers.children) { const pin = m.userData.pinObj; pin.scale.setScalar(Math.max(0.08, 5 * px * camera.position.distanceTo(m.position))); }
   renderer.render(scene, camera);
+  thumbTick();
   requestAnimationFrame(loop);
 }
 function goTo(x, z, dist = 420) {
@@ -685,6 +688,51 @@ function prefabMatches(n) {
   if (state.kind === 'creature') return CREATURE.test(n) && !isSpawner(n) && !/(meat|cooked|ripe|burnt|leg_|drumstick|egg|hide|leather|antler|skull|bone|tooth|nest)/i.test(n);
   return true;
 }
+// ---- little pictures of each placeable thing (like String Forge's part list), drawn when their row scrolls into view
+const TH = { r: null, scene: new THREE.Scene(), cam: new THREE.PerspectiveCamera(30, 1, 0.005, 2000), cache: {}, queue: [], imgs: {} };
+TH.scene.add(new THREE.HemisphereLight(0xffffff, 0x445544, 0.9)); { const d = new THREE.DirectionalLight(0xffffff, 0.75); d.position.set(1, 2, 1.4); TH.scene.add(d); }
+const thumbObserver = new IntersectionObserver(es => {
+  for (const e of es) if (e.isIntersecting) { thumbObserver.unobserve(e.target); const n = e.target.dataset.prefab; if (!TH.queue.includes(n)) TH.queue.push(n); }
+}, { root: null, rootMargin: '120px' });
+function thumbFor(name) {
+  const img = document.createElement('img'); img.className = 'thumb'; img.alt = ''; img.decoding = 'async'; img.width = 40; img.height = 40;
+  (TH.imgs[name] ||= new Set()).add(img);
+  if (TH.cache[name] === null) { const n = document.createElement('span'); n.className = 'thumb none'; n.textContent = 'no model'; return n; }
+  if (TH.cache[name]) img.src = TH.cache[name];
+  else { img.dataset.prefab = name; thumbObserver.observe(img); }
+  return img;
+}
+function drawThumb(name) {
+  if (!CAT) return 'later';
+  const part = CAT.parts[name];
+  if (!part || !part.mesh) return null;
+  if (part.mesh.chunk != null && MCHUNKS[part.mesh.chunk] === undefined) { loadMChunk(part.mesh.chunk); return 'later'; }
+  const m = modelFor({ prefab: name, yaw: 0, scale: 1 });
+  if (!m) return null;
+  if (!TH.r) { TH.r = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true }); TH.r.setSize(96, 96); TH.r.outputEncoding = THREE.sRGBEncoding; }
+  TH.scene.add(m);
+  const b = new THREE.Box3().setFromObject(m), c = b.getCenter(new THREE.Vector3()), r = Math.max(0.02, b.getSize(new THREE.Vector3()).length() / 2);
+  const d = r / Math.sin(THREE.MathUtils.degToRad(15)) * 1.02;
+  TH.cam.position.set(c.x + d * 0.62, c.y + d * 0.42, c.z + d * 0.66); TH.cam.near = d / 100; TH.cam.far = d * 4; TH.cam.updateProjectionMatrix(); TH.cam.lookAt(c);
+  TH.r.render(TH.scene, TH.cam);
+  TH.scene.remove(m);
+  return TH.r.domElement.toDataURL('image/png');
+}
+function thumbTick() {
+  for (let k = 0; k < 4 && TH.queue.length; k++) {
+    const name = TH.queue.shift();
+    let url;
+    try { url = drawThumb(name); } catch { url = null; }
+    if (url === 'later') { setTimeout(() => { if (!TH.queue.includes(name)) TH.queue.push(name); }, 400); continue; }
+    TH.cache[name] = url;
+    for (const img of TH.imgs[name] || []) {
+      if (!img.isConnected) continue;
+      if (url) img.src = url;
+      else { const n = document.createElement('span'); n.className = 'thumb none'; n.textContent = 'no model'; img.replaceWith(n); }
+    }
+    TH.imgs[name] = new Set();
+  }
+}
 function renderPrefabs() {
   const box = $('prefabList'); box.textContent = '';
   const q = $('prefabSearch').value.trim().toLowerCase().replace(/\s+/g, '_');
@@ -693,7 +741,7 @@ function renderPrefabs() {
     const r = document.createElement('div'); r.className = 'row' + (state.place && state.place.prefab === n ? ' sel' : ''); r.tabIndex = 0;
     const d = document.createElement('span'); d.className = 'dot ' + (isSpawner(n) ? 'spawner' : 'item');
     const t = document.createElement('span'); t.className = 'nm'; t.textContent = pretty(n);
-    r.append(d, t);
+    r.append(thumbFor(n), t, d);
     const pick = () => { state.place = state.place && state.place.prefab === n ? null : { prefab: n, hash: PREFABS[n] }; setTool('select', true); renderPrefabs(); updateHint(); };
     r.onclick = pick; r.onkeydown = e => { if (e.key === 'Enter') pick(); };
     box.append(r);
@@ -770,7 +818,7 @@ function renderObjList() {
     const d = document.createElement('span'); d.className = 'dot ' + (isSpawner(o.prefab) ? 'spawner' : 'item');
     const t = document.createElement('span'); t.className = 'nm'; t.textContent = pretty(o.prefab);
     const c = document.createElement('small'); c.textContent = `${o.x.toFixed(0)}, ${o.z.toFixed(0)}`;
-    r.append(d, t, c);
+    r.append(thumbFor(o.prefab), t, d, c);
     const go = () => { selectObj(o.id); goTo(o.x, o.z, 120); };
     r.onclick = go; r.onkeydown = e => { if (e.key === 'Enter') go(); };
     list.append(r);
