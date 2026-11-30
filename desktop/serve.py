@@ -42,7 +42,7 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", TYPES.get(ext, "application/octet-stream"))
         self.send_header("Content-Length", str(size))
-        self.send_header("Cache-Control", "no-cache" if ext in (".html", ".json") else "max-age=3600")
+        self.send_header("Cache-Control", "no-cache")      # always the newest cache and editor after a rebuild
         self.end_headers()
         with open(path, "rb") as f:
             while True:

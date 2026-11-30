@@ -221,8 +221,10 @@ def guess_colour(*names):
     for rx, c in GUESS:
         if re.search(rx, n): return c + [1]
     return None
-SKIP_SHADER = re.compile(r"(particle|transparent|fade|additive|decal|shadow|blend|unlit/transparent|depthfade|panning|skybox|hidden/)", re.I)
-SKIP_MAT = re.compile(r"(shadow|decal|blob|_ao_|ambient ?occlusion|fx|glow|light ?shaft|godray)", re.I)
+SKIP_SHADER = re.compile(r"(particle|transparent|fade|additive|multiply|decal|shadow|depthfade|panning|skybox|impostor)", re.I)
+SKIP_MAT = re.compile(r"(shadow|decal|blob|darkness|light ?shaft|godray|nebula|beamwarp)", re.I)
+VERTEX_COLOUR = re.compile(r"(vertcolor|vertexcolor|vertexlit)", re.I)
+ROCKY = re.compile(r"(megasplat|caves)", re.I)
 mat_lines = []
 def material(mp):
     r = reader(mp)
@@ -250,30 +252,37 @@ def material(mp):
             if tr is None: continue
             try: texnames[n] = getattr(parse(tr), "m_Name", "?")
             except Exception: texnames[n] = "?"
-            if main_tr is None and n in ("_MainTex", "_BaseMap", "_Albedo", "_MainTex_Atlas", "_GreyTex", "_RampTex") and tr.type.name == "Texture2D": main_tr = tr
+            if main_tr is None and n in ("_MainTex", "_BaseMap", "_Albedo", "_MainTex_Atlas", "_Sampler", "_GreyTex", "_RampTex") and tr.type.name == "Texture2D": main_tr = tr
         sl = info["shader"].lower(); nl = info["name"].lower()
         info["skip"] = bool(SKIP_SHADER.search(info["shader"]) or SKIP_MAT.search(info["name"]))
         info["color"] = cols.get("_Color") or cols.get("_BaseColor") or cols.get("_ColorB") or cols.get("_ColorA")
-        tex_name = (texnames.get("_MainTex") or "").lower()
+        tex_name = (texnames.get("_MainTex") or texnames.get("_Sampler") or "").lower()
+        info["vcol"] = bool(VERTEX_COLOUR.search(info["shader"]))
         # colour ramps: a greyscale texture recoloured by 2 or 3 colours (rocks, leather, rope, cloth...)
         if "ramp" in sl or "grey" in tex_name or "metal" in sl:
             if "_Color1" in cols and "_Color2" in cols and "_Color" in cols:
                 info["ramp"] = {"mode": 3, "a": cols["_Color"], "b": cols["_Color1"], "c": cols["_Color2"], "p": floats.get("_Color1Position", 0.5), "ch": 0}
-            elif "_ColorA" in cols and "_ColorB" in cols:
-                info["ramp"] = {"mode": 2, "a": cols["_ColorA"], "b": cols["_ColorB"], "ch": 1 if "metal" in sl else 0}
-            elif "_ColorA" in cols and "_Color" in cols:
+            elif "metal" in sl and "_ColorA" in cols and "_ColorB" in cols:
+                info["ramp"] = {"mode": 2, "a": cols["_ColorA"], "b": cols["_ColorB"], "ch": 1}
+            elif "_ColorA" in cols and "_Color" in cols:          # RampLerp: dark end _ColorA, light end _Color
                 info["ramp"] = {"mode": 2, "a": cols["_ColorA"], "b": cols["_Color"], "ch": 0}
+            elif "_ColorA" in cols and "_ColorB" in cols:
+                info["ramp"] = {"mode": 2, "a": cols["_ColorA"], "b": cols["_ColorB"], "ch": 0}
         if TEXTURES and main_tr is not None:
             info["tex"] = save_texture(main_tr)
         # holes only for materials that really cut out (leaves, grass cards...), not because a texture happens to carry alpha
         info["cutout"] = bool(info["tex"]) and (any(w in sl for w in ("cutout", "foliage", "alphatest", "leaves", "leaf", "grass")) or
                                                  (floats.get("_Mode", 0) == 1 and "standard" in sl))
         info["atlas"] = "atlas" in sl or "atlas" in nl
+        if ROCKY.search(info["shader"]):          # cliff and cave meshes painted by texture arrays: one rock colour
+            info["tex"] = None; info["ramp"] = None
+            c = cols.get("_A_Color") if "caves" in sl else None
+            info["color"] = (c[:3] + [1]) if c and min(c[:3]) < 0.9 else [0.46, 0.44, 0.41, 1]
         if info["ramp"]: info["color"] = [1, 1, 1, 1]
         elif not info["tex"] and (info["color"] is None or min(info["color"][:3]) > 0.9):
             info["color"] = guess_colour(info["name"], info["shader"], tex_name) or info["color"]
         mat_lines.append(f"{info['name']} | {info['shader']} | tex {texnames} | colors {cols} | floats {{{', '.join(f'{a}: {round(b, 3)}' for a, b in floats.items())}}} | "
-                         f"skip {info['skip']} cutout {info['cutout']} atlas {info['atlas']} ramp {bool(info['ramp'])}")
+                         f"skip {info['skip']} cutout {info['cutout']} atlas {info['atlas']} ramp {bool(info['ramp'])} vertexcolour {info['vcol']}")
     mat_info[k] = info
     return info
 
@@ -290,9 +299,12 @@ def mesh_data(mr):
         V = [tuple(map(float, v[:3])) for v in (h.m_Vertices or [])]
         Nn = [tuple(map(float, v[:3])) for v in (getattr(h, "m_Normals", None) or [])]
         U = [tuple(map(float, v[:2])) for v in (getattr(h, "m_UV0", None) or [])]
+        Cc = getattr(h, "m_Colors", None) or []
+        Cc = [tuple((list(map(float, c)) + [1, 1, 1, 1])[:4]) for c in Cc] if len(Cc) == len(V) else []
+        if Cc and max(max(c[:3]) for c in Cc[:64]) > 1.5: Cc = [tuple(x / 255 for x in c) for c in Cc]
         R = getattr(h, "m_UV3", None) or []
         R = [tuple(map(float, (list(v) + [0, 0, 0, 0])[:4])) for v in R] if R and len(R) == len(V) and len(R[0]) >= 4 else []
-        out = (V, Nn if len(Nn) == len(V) else [], U if len(U) == len(V) else [], R, h.get_triangles())
+        out = (V, Nn if len(Nn) == len(V) else [], U if len(U) == len(V) else [], R, h.get_triangles(), Cc)
     except Exception:
         out = None
     mesh_cache[k] = out
@@ -300,8 +312,8 @@ def mesh_data(mr):
 
 # ---------------------------------------------------------------- tiles: per tile, per level, per material: vertex lists
 class Prim:
-    __slots__ = ("p", "n", "uv", "rect", "idx", "count")
-    def __init__(self): self.p, self.n, self.uv, self.rect, self.idx, self.count = array("f"), array("f"), array("f"), array("f"), array("I"), 0
+    __slots__ = ("p", "n", "uv", "rect", "col", "idx", "count")
+    def __init__(self): self.p, self.n, self.uv, self.rect, self.col, self.idx, self.count = array("f"), array("f"), array("f"), array("f"), array("f"), array("I"), 0
 tiles = {}           # (tx, tz, level) -> {material key: Prim}
 materials_used = {}
 stats = {"objects": 0, "tris": [0, 0, 0], "skipped": 0, "bundles": 0, "errors": 0}
@@ -322,7 +334,7 @@ def add_piece(level, mat, V, Nn, U, R, tri_idx, M, nmat, flip):
     if abs(cx) > 2100 or abs(cz) > 2100: return None
     return P, used, size, cx, cz
 
-def emit(level, mat, P, used, Nn, U, R, tri_idx, nmat, cx, cz, flip):
+def emit(level, mat, P, used, Nn, U, R, tri_idx, nmat, cx, cz, flip, Cc=None):
     tx, tz = int((cx + 2048) // TILE), int((cz + 2048) // TILE)
     t = tiles.setdefault((tx, tz, level), {})
     mk = mat["key"] if mat else "none"
@@ -344,6 +356,8 @@ def emit(level, mat, P, used, Nn, U, R, tri_idx, nmat, cx, cz, flip):
         if U: pr.uv.extend((U[i][0], 1.0 - U[i][1]))       # glTF's texture origin is the top-left corner, Unity's the bottom-left
         else: pr.uv.extend((0.0, 0.0))
         pr.rect.extend(R[i] if R else (0.0, 0.0, 1.0, 1.0))
+        if Cc: c = Cc[i]; pr.col.extend((srgb_to_linear(c[0]), srgb_to_linear(c[1]), srgb_to_linear(c[2])))
+        else: pr.col.extend((1.0, 1.0, 1.0))
     for a, b, c in tri_idx:
         if flip: pr.idx.extend((base + remap[a], base + remap[c], base + remap[b]))
         else: pr.idx.extend((base + remap[a], base + remap[b], base + remap[c]))
@@ -414,7 +428,7 @@ def process_bundle(objs):
             if mr is None: continue
             md = mesh_data(mr)
             if not md: continue
-            V, Nn, U, R, subs = md
+            V, Nn, U, R, subs, Cc = md
             sbi = getattr(r, "m_StaticBatchInfo", None)
             first = int(getattr(sbi, "firstSubMesh", 0) or 0) if sbi is not None else 0
             count = int(getattr(sbi, "subMeshCount", 0) or 0) if sbi is not None else 0
@@ -437,7 +451,7 @@ def process_bundle(objs):
                     g = guess_colour(name); mat = dict(mat, color=g) if g else mat
                 for level in sorted(lv):
                     if not in_lod and size < MIN_SIZE[level]: continue
-                    emit(level, mat, P, used, Nn, U, R, tri, nmat, cx, cz, det < 0)
+                    emit(level, mat, P, used, Nn, U, R, tri, nmat, cx, cz, det < 0, Cc if (mat and mat.get("vcol")) else None)
             stats["objects"] += 1
         except Exception as e:
             if stats["errors"] < 15: log("   piece failed:", repr(e)[:200])
@@ -464,6 +478,7 @@ def write_glb(path, prims):
                  "NORMAL": acc(pr.n, 5126, "VEC3", pr.count, 34962),
                  "TEXCOORD_0": acc(pr.uv, 5126, "VEC2", pr.count, 34962)}
         if mat and mat.get("atlas"): attrs["_RECT"] = acc(pr.rect, 5126, "VEC4", pr.count, 34962)
+        if mat and mat.get("vcol") and len(pr.col) == pr.count * 3: attrs["COLOR_0"] = acc(pr.col, 5126, "VEC3", pr.count, 34962)
         ind = acc(pr.idx, 5125, "SCALAR", len(pr.idx), 34963)
         col = (mat or {}).get("color") or [0.6, 0.6, 0.58, 1]
         gm = {"name": (mat or {}).get("name", "none"), "pbrMetallicRoughness": {"baseColorFactor": [srgb_to_linear(c) for c in col[:3]] + [1.0], "metallicFactor": 0, "roughnessFactor": 1}}
