@@ -188,6 +188,7 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
       <button class="chip" id="gridBtn" aria-pressed="false">Chunk grid</button>
       <button class="chip" id="diffBtn" aria-pressed="false">Show changes</button>
       <button class="chip" id="sceneryBtn" aria-pressed="true">Buildings &amp; trees</button>
+      <button class="chip" id="expandBtn" aria-pressed="false">Expand map</button>
     </div>
     <div class="hud"><span class="coords" id="coords">—</span><span class="hint" id="hint"></span></div>
     <div class="loading" id="loading">Loading the overworld…</div>
@@ -252,67 +253,65 @@ let PREFABS = {};
 // raise/lower: h += / -= s * f            (s in metres per dab)
 // flatten:     h += (t - h) * min(1, k f) (k = strength 0..1, t = height where the stroke began)
 // smooth:      h += (b - h) * min(1, k f) (b = mean of the 9 heights at -4, 0, +4 m around the point, read before the dab)
+// ---- one height grid for the whole world, 1 m apart, indexed from the map's corner (i = x + 2048, j = z + 2048).
+// Inside 0..4096 a point belongs to the game's own terrain; outside it belongs to the extension tile (512 m) it falls in,
+// if there is one. Extension tiles are new land added with "Expand map"; they start flat at their own height.
+const EXT = 512;
+const exts = new Map();                     // "ex,ez" -> {ex, ez, height, h: Float32Array(EXT*EXT), base}
+const extKey = (ex, ez) => ex + ',' + ez;
+const inMain = (i, j) => i >= 0 && j >= 0 && i < N && j < N;
+function extAt(i, j) { const ex = Math.floor(i / EXT), ez = Math.floor(j / EXT); return exts.get(extKey(ex, ez)); }
+function gH(i, j) {             // height at grid point, or NaN where there is no ground
+  if (inMain(i, j)) return H[j * N + i];
+  const e = extAt(i, j); if (!e) return NaN;
+  return e.h[(j - e.ez * EXT) * EXT + (i - e.ex * EXT)];
+}
+function gBase(i, j) { if (inMain(i, j)) return BASE[j * N + i]; const e = extAt(i, j); return e ? e.height : 0; }
+function gSet(i, j, v) {
+  if (inMain(i, j)) { H[j * N + i] = v; return; }
+  const e = extAt(i, j); if (e) e.h[(j - e.ez * EXT) * EXT + (i - e.ex * EXT)] = v;
+}
+// terrain brushes (the mods run exactly these on the same grid)
+// falloff f = (1 - (d/r)^2)^2 inside the brush.
+// raise/lower: h += / -= s * f            (s in metres per dab)
+// flatten:     h += (t - h) * min(1, k f) (k = strength 0..1, t = height where the stroke began)
+// smooth:      h += (b - h) * min(1, k f) (b = mean of the 9 heights at -4, 0, +4 m around the point, read before the dab;
+//              neighbours with no ground count as the point itself)
 function dab(g, n, sp, op, x, z, r, s, k, t) {
-  const i0 = Math.max(0, Math.floor((x - r - ORIGIN) / sp)), i1 = Math.min(n - 1, Math.ceil((x + r - ORIGIN) / sp));
-  const j0 = Math.max(0, Math.floor((z - r - ORIGIN) / sp)), j1 = Math.min(n - 1, Math.ceil((z + r - ORIGIN) / sp));
-  if (i1 < i0 || j1 < j0) return null;
-  let snap = null, o = 0, pad = 0, w = 0;
+  const i0 = Math.floor(x - r - ORIGIN), i1 = Math.ceil(x + r - ORIGIN), j0 = Math.floor(z - r - ORIGIN), j1 = Math.ceil(z + r - ORIGIN);
+  let snap = null; const o = 4, pad = o, w = i1 - i0 + 1 + 2 * pad;
   if (op === 'smooth') {
-    o = Math.max(1, Math.round(4 / sp)); pad = o;
-    w = i1 - i0 + 1 + 2 * pad;
     snap = new Float32Array(w * (j1 - j0 + 1 + 2 * pad));
-    for (let j = j0 - pad; j <= j1 + pad; j++) for (let i = i0 - pad; i <= i1 + pad; i++) {
-      const cj = Math.min(n - 1, Math.max(0, j)), ci = Math.min(n - 1, Math.max(0, i));
-      snap[(j - j0 + pad) * w + (i - i0 + pad)] = g[cj * n + ci];
-    }
+    for (let jj = j0 - pad; jj <= j1 + pad; jj++) for (let ii = i0 - pad; ii <= i1 + pad; ii++) snap[(jj - j0 + pad) * w + (ii - i0 + pad)] = gH(ii, jj);
   }
-  const r2 = r * r;
-  for (let j = j0; j <= j1; j++) {
-    const dz = ORIGIN + j * sp - z;
-    for (let i = i0; i <= i1; i++) {
-      const dx = ORIGIN + i * sp - x, d2 = dx * dx + dz * dz;
+  const r2 = r * r; let any = false;
+  for (let jj = j0; jj <= j1; jj++) {
+    const dz = ORIGIN + jj - z;
+    for (let ii = i0; ii <= i1; ii++) {
+      const dx = ORIGIN + ii - x, d2 = dx * dx + dz * dz;
       if (d2 >= r2) continue;
-      const q = 1 - d2 / r2, f = q * q, idx = j * n + i;
-      let h = g[idx];
+      let h = gH(ii, jj); if (h !== h) continue;
+      const q = 1 - d2 / r2, f = q * q;
       if (op === 'raise') h += s * f;
       else if (op === 'lower') h -= s * f;
       else if (op === 'flatten') h += (t - h) * Math.min(1, k * f);
       else if (op === 'smooth') {
-        const si = i - i0 + pad, sj = j - j0 + pad; let b = 0;
-        for (let a = -1; a <= 1; a++) for (let c = -1; c <= 1; c++) b += snap[(sj + a * o) * w + si + c * o];
+        const si = ii - i0 + pad, sj = jj - j0 + pad; let b = 0;
+        for (let a = -1; a <= 1; a++) for (let c = -1; c <= 1; c++) { const v = snap[(sj + a * o) * w + si + c * o]; b += v === v ? v : h; }
         h += (b / 9 - h) * Math.min(1, k * f);
       }
-      g[idx] = Math.min(HMAX, Math.max(0, h));
+      gSet(ii, jj, Math.min(HMAX, Math.max(0, h))); any = true;
     }
   }
-  return [i0, i1, j0, j1];
+  return any ? [i0, i1, j0, j1] : null;
 }
-function dabPaint(x, z, r, a, layer) {
-  const i0 = Math.max(0, Math.floor((x - r - ORIGIN) / PSP)), i1 = Math.min(PG - 1, Math.ceil((x + r - ORIGIN) / PSP));
-  const j0 = Math.max(0, Math.floor((z - r - ORIGIN) / PSP)), j1 = Math.min(PG - 1, Math.ceil((z + r - ORIGIN) / PSP));
-  if (i1 < i0 || j1 < j0) return null;
-  const r2 = r * r;
-  for (let j = j0; j <= j1; j++) { const dz = ORIGIN + j * PSP - z;
-    for (let i = i0; i <= i1; i++) { const dx = ORIGIN + i * PSP - x, d2 = dx * dx + dz * dz; if (d2 >= r2) continue;
-      const q = 1 - d2 / r2, f = q * q * a, k = j * PG + i;
-      if (layer === 255) { pW[k] = Math.max(0, pW[k] - f); if (pW[k] === 0) pL[k] = 255; }
-      else if (pL[k] === layer) pW[k] = Math.min(1, pW[k] + f);
-      else if (pL[k] === 255) { pL[k] = layer; pW[k] = Math.min(1, f); }
-      else { const w = pW[k] - f; if (w < 0) { pL[k] = layer; pW[k] = Math.min(1, -w); } else pW[k] = w; }
-    } }
-  return [i0 * 2, i1 * 2, j0 * 2, j1 * 2];
-}
-const paintAmount = () => 0.04 + state.strength / 100 * 0.6;
-const layerIndex = id => { if (id === 'clear') return 255; const i = PAINT_LAYERS.findIndex(l => l.id === id); return i < 0 ? 255 : i; };
-function replayPaint() { pL.fill(255); pW.fill(0); for (const s of paintStrokes) { const L = layerIndex(s.layer); for (const [x, z] of s.pts) dabPaint(x, z, s.r, s.s, L); } markAllDirty(); }
 const metresPerDab = () => 0.02 + state.strength / 100 * 1.2;   // raise/lower amount at the brush centre
 const fracPerDab = () => state.strength / 100 * 0.6;
 
 function heightAt(g, x, z) {
-  const fx = (x - ORIGIN) / SP, fz = (z - ORIGIN) / SP;
-  const i = Math.min(N - 2, Math.max(0, Math.floor(fx))), j = Math.min(N - 2, Math.max(0, Math.floor(fz)));
-  const u = Math.min(1, Math.max(0, fx - i)), v = Math.min(1, Math.max(0, fz - j));
-  const a = g[j * N + i], b = g[j * N + i + 1], c = g[(j + 1) * N + i], d = g[(j + 1) * N + i + 1];
+  const fx = x - ORIGIN, fz = z - ORIGIN, i = Math.floor(fx), j = Math.floor(fz), u = fx - i, v = fz - j;
+  let a = gH(i, j), b = gH(i + 1, j), c = gH(i, j + 1), d = gH(i + 1, j + 1);
+  if (a !== a || b !== b || c !== c || d !== d) { const any = [a, b, c, d].find(q => q === q); if (any === undefined) return NaN; a = a === a ? a : any; b = b === b ? b : any; c = c === c ? c : any; d = d === d ? d : any; }
   return (a * (1 - u) + b * u) * (1 - v) + (c * (1 - u) + d * u) * v;
 }
 
@@ -324,9 +323,9 @@ renderer.outputEncoding = THREE.sRGBEncoding;
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x9fb4c0);
 scene.fog = new THREE.Fog(0x9fb4c0, 1500, 5200);
-const camera = new THREE.PerspectiveCamera(50, 1, 0.3, 14000);
+const camera = new THREE.PerspectiveCamera(50, 1, 0.3, 40000);
 const controls = new THREE.OrbitControls(camera, canvas);
-controls.enableDamping = true; controls.maxPolarAngle = Math.PI * 0.495; controls.maxDistance = 6500; controls.minDistance = 8;
+controls.enableDamping = true; controls.maxPolarAngle = Math.PI * 0.495; controls.maxDistance = 16000; controls.minDistance = 8;
 scene.add(new THREE.HemisphereLight(0xdfeaf2, 0x3d3a2c, 0.75));
 const sun = new THREE.DirectionalLight(0xfff1d8, 0.95); sun.position.set(-0.5, 1, 0.35); scene.add(sun);
 // Unity's axes are left-handed and three.js's right-handed: the world is drawn inside a group mirrored on z, so everything
@@ -340,11 +339,14 @@ const STEPS = [1, 2, 4, 8, 16, 32];
 const terrainGroup = new THREE.Group(); world.add(terrainGroup);
 const terrainMat = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
 const ttiles = [];                          // {mesh, step, dirty}
-for (let tz = 0; tz < NT; tz++) for (let tx = 0; tx < NT; tx++) ttiles.push({ tx, tz, mesh: null, step: 0, dirty: true });
+const TT = new Map();                       // "tx,tz" -> render tile
+function addRenderTile(tx, tz) { const k = tx + ',' + tz; if (TT.has(k)) return; const t = { tx, tz, mesh: null, step: 0, dirty: true }; ttiles.push(t); TT.set(k, t); }
+function dropRenderTile(tx, tz) { const k = tx + ',' + tz, t = TT.get(k); if (!t) return; if (t.mesh) { terrainGroup.remove(t.mesh); t.mesh.geometry.dispose(); } TT.delete(k); ttiles.splice(ttiles.indexOf(t), 1); }
+for (let tz = 0; tz < NT; tz++) for (let tx = 0; tx < NT; tx++) addRenderTile(tx, tz);
 const C = { deep: [0.20, 0.22, 0.20], grass: [0.35, 0.47, 0.22], grass2: [0.46, 0.53, 0.27], dirt: [0.47, 0.40, 0.29], rock: [0.48, 0.47, 0.45], snow: [0.88, 0.89, 0.9] };
 function shade(out, k, h, ny, d, gi, gj) {
   let c;
-  if (GC && h >= 6) {     // the ground's real colours (from the game's own paint), a little darker on slopes
+  if (GC && h >= 6 && inMain(gi, gj)) {     // the ground's real colours (from the game's own paint), a little darker on slopes
     const u = Math.min(GCW - 1, Math.max(0, Math.floor(gi / (N - 1) * GCW))), v = Math.min(GCW - 1, Math.max(0, Math.floor(gj / (N - 1) * GCW))), o = (v * GCW + u) * 4;
     const sl = 0.82 + 0.18 * Math.min(1, Math.max(0, (ny - 0.6) / 0.4));
     c = [GC[o] / 255 * sl, GC[o + 1] / 255 * sl, GC[o + 2] / 255 * sl];
@@ -358,7 +360,7 @@ function shade(out, k, h, ny, d, gi, gj) {
     for (let q = 0; q < 3; q++) c[q] = c[q] * (1 - steep) + C.rock[q] * steep;
     if (h > 650) { const s = Math.min(1, (h - 650) / 120) * Math.max(0, ny - 0.6) / 0.4; for (let q = 0; q < 3; q++) c[q] = c[q] * (1 - s) + C.snow[q] * s; }
   }
-  if (gi != null) {        // painted ground on top
+  if (gi != null && inMain(gi, gj)) {        // painted ground on top
     const pk = Math.min(PG - 1, gj >> 1) * PG + Math.min(PG - 1, gi >> 1), L = pL[pk];
     if (L !== 255 && PAINT_LAYERS[L]) { const w = pW[pk], lc = PAINT_LAYERS[L].color; c = c.map((x, q) => x * (1 - w) + lc[q] * w); }
   }
@@ -368,7 +370,7 @@ function shade(out, k, h, ny, d, gi, gj) {
   }
   out[k] = Math.pow(c[0], 2.2); out[k + 1] = Math.pow(c[1], 2.2); out[k + 2] = Math.pow(c[2], 2.2);
 }
-const hAt = (i, j) => H[Math.min(N - 1, Math.max(0, j)) * N + Math.min(N - 1, Math.max(0, i))];
+const hAt = (i, j) => { const v = gH(i, j); if (v === v) return v; const w = heightAt(null, i + ORIGIN, j + ORIGIN); return w === w ? w : 0; };
 function buildTile(t, step) {
   const n = T / step + 1, i0 = t.tx * T, j0 = t.tz * T, skirt = 4 * n;
   const verts = n * n + skirt;
@@ -378,8 +380,7 @@ function buildTile(t, step) {
     pos[k] = ORIGIN + i * SP; pos[k + 1] = h - dropY; pos[k + 2] = ORIGIN + j * SP;
     let nx = hAt(i - step, j) - hAt(i + step, j), ny = 2 * step * SP, nz = hAt(i, j - step) - hAt(i, j + step);
     const l = Math.hypot(nx, ny, nz); nrm[k] = nx / l; nrm[k + 1] = ny / l; nrm[k + 2] = nz / l;
-    const id = Math.min(N - 1, j) * N + Math.min(N - 1, i);
-    shade(col, k, h, ny / l, h - BASE[id], i, j);
+    shade(col, k, h, ny / l, h - gBase(i, j), i, j);
   };
   for (let b = 0; b < n; b++) for (let a = 0; a < n; a++) put(b * n + a, i0 + a * step, j0 + b * step, 0);
   // skirts hide the cracks where a fine tile meets a coarse one
@@ -424,9 +425,9 @@ function updateTerrain(maxBuilds) {
 }
 function markDirty(box) {    // box in grid points
   const [i0, i1, j0, j1] = box;
-  for (let tz = Math.max(0, Math.floor((j0 - 2) / T)); tz <= Math.min(NT - 1, Math.floor((j1 + 2) / T)); tz++)
-    for (let tx = Math.max(0, Math.floor((i0 - 2) / T)); tx <= Math.min(NT - 1, Math.floor((i1 + 2) / T)); tx++) {
-      const t = ttiles[tz * NT + tx]; buildTile(t, t.step || wantedStep(t));
+  for (let tz = Math.floor((j0 - 2) / T); tz <= Math.floor((j1 + 2) / T); tz++)
+    for (let tx = Math.floor((i0 - 2) / T); tx <= Math.floor((i1 + 2) / T); tx++) {
+      const t = TT.get(tx + ',' + tz); if (t) buildTile(t, t.step || wantedStep(t));
     }
 }
 function markAllDirty() { for (const t of ttiles) t.dirty = true; }
@@ -884,10 +885,11 @@ function pickGround(cx, cy) {
   ray.setFromCamera(ndc, camera);
   const o = ray.ray.origin.clone(), d = ray.ray.direction.clone(); o.z = -o.z; d.z = -d.z;     // into game coordinates
   let prev = 0, step = 2;
-  for (let t = 0; t < 14000; t += step) {
+  for (let t = 0; t < 30000; t += step) {
     const x = o.x + d.x * t, z = o.z + d.z * t, y = o.y + d.y * t;
-    if (x < ORIGIN || z < ORIGIN || x > -ORIGIN || z > -ORIGIN) { if (t > 50 && (Math.abs(x) > 2600 || Math.abs(z) > 2600)) return null; prev = t; step = Math.max(2, t * 0.004); continue; }
-    if (y <= heightAt(H, x, z)) {
+    const gy = heightAt(H, x, z);
+    if (gy !== gy) { const L = landBounds(); if (t > 50 && (x < L[0] - 600 || z < L[1] - 600 || x > L[2] + 600 || z > L[3] + 600)) return null; prev = t; step = Math.max(2, t * 0.004); continue; }
+    if (y <= gy) {
       let a = prev, b = t;
       for (let q = 0; q < 12; q++) { const m = (a + b) / 2; if (o.y + d.y * m <= heightAt(H, o.x + d.x * m, o.z + d.z * m)) b = m; else a = m; }
       return new THREE.Vector3(o.x + d.x * b, o.y + d.y * b, o.z + d.z * b);
@@ -910,6 +912,7 @@ function pickMarker(cx, cy) {
 let painting = null, dragging = null;
 canvas.addEventListener('pointerdown', e => {
   if (e.button !== 0 || !H) return;
+  if (state.expand && e.button === 0 && expandClick(e.clientX, e.clientY)) return;
   const brush = BRUSHES.includes(state.tool);
   if (brush) {
     const p = pickGround(e.clientX, e.clientY); if (!p) return;
@@ -971,7 +974,7 @@ function paintAt(p) {
 function pushUndo(a) { undoStack.push(a); redoStack = []; syncUndo(); }
 function syncUndo() { $('undoBtn').disabled = !undoStack.length; $('redoBtn').disabled = !redoStack.length; }
 function replayAll() {
-  H.set(BASE);
+  H.set(BASE); for (const e of exts.values()) e.h.fill(e.height);
   for (const s of strokes) for (const [x, z] of s.pts) dab(H, N, SP, s.op, x, z, s.r, s.s, s.k, s.t);
   markAllDirty();
 }
@@ -979,6 +982,11 @@ function applyAction(a, undo) {
   if (a.type === 'stroke') {
     if (undo) strokes.splice(strokes.lastIndexOf(a.stroke), 1); else strokes.push(a.stroke);
     replayAll();
+  } else if (a.type === 'expand') {
+    const adding = a.add !== undo;
+    if (adding) addExt(a.ex, a.ez, a.height); else removeExt(a.ex, a.ez);
+    if (a.stroke) { if (undo) strokes.splice(strokes.lastIndexOf(a.stroke), 1); else strokes.push(a.stroke); }
+    replayAll(); drawExpand();
   } else if (a.type === 'paint') {
     if (undo) paintStrokes.splice(paintStrokes.lastIndexOf(a.stroke), 1); else paintStrokes.push(a.stroke);
     replayPaint();
@@ -1214,6 +1222,7 @@ $('placeStringBtn').onclick = () => {
 function num(v, on, step = 'any') { const i = document.createElement('input'); i.type = 'number'; i.step = step; i.value = String(v); i.oninput = () => { const x = Number(i.value); if (i.value !== '' && Number.isFinite(x)) on(x); }; return i; }
 function renderSide() {
   const side = $('side'); side.textContent = '';
+  if (state.expand) { renderExpandSide(side); return; }
   if (state.piece && SC) { renderPieceSide(side, state.piece); return; }
   const o = objects.find(q => q.id === state.sel);
   if (!o) {
@@ -1305,7 +1314,8 @@ document.querySelectorAll('.tool').forEach(b => b.onclick = () => setTool(b.data
 const sync = () => { state.radius = +$('radius').value; state.strength = +$('strength').value; $('radiusOut').textContent = state.radius + ' m'; $('strengthOut').textContent = state.strength + '%'; };
 $('radius').oninput = sync; $('strength').oninput = sync; sync();
 $('townBtn').onclick = () => goTo(...TOWN);
-$('wholeBtn').onclick = () => { controls.target.set(0, 150, 0); camera.position.set(0, 3600, 2600); };
+$('wholeBtn').onclick = () => { const L = landBounds(), cx = (L[0] + L[2]) / 2, cz = (L[1] + L[3]) / 2, sz = Math.max(L[2] - L[0], L[3] - L[1]);
+  controls.target.set(cx, 150, -cz); camera.position.set(cx, 150 + sz * 0.88, -cz + sz * 0.64); };
 $('topBtn').onclick = () => { const t = controls.target; camera.position.set(t.x, t.y + Math.max(300, camera.position.distanceTo(t)), t.z + 0.01); };
 $('gridBtn').onclick = toggleGrid;
 $('diffBtn').onclick = () => { state.diff = !state.diff; $('diffBtn').setAttribute('aria-pressed', String(state.diff)); markAllDirty(); };
@@ -1317,6 +1327,7 @@ function mapFile() {
     name: $('mapName').value.trim() || 'Untitled map', url: $('mapUrl').value.trim(),
     terrain: { base: 'MasterTerrainData', origin: [ORIGIN, ORIGIN], size: 4096, heightMax: HMAX,
       strokes: strokes.map(s => ({ op: s.op, r: s.r, s: s.s, k: s.k, t: s.t, pts: s.pts })),
+      extend: { tile: EXT, tiles: [...exts.values()].map(e => ({ x: e.ex, z: e.ez, height: e.height })) },
       paint: { grid: PSP, source: PAINT_LAYERS[0] ? PAINT_LAYERS[0].source : 'generic',
         layers: PAINT_LAYERS.map(l => ({ id: l.id, name: l.name, index: l.index, color: l.color.map(v => +v.toFixed(3)) })),
         strokes: paintStrokes.map(s => ({ layer: s.layer, r: s.r, s: s.s, pts: s.pts })) } },
@@ -1343,6 +1354,8 @@ function mapFile() {
 }
 function loadMap(m) {
   if (!m || m.format !== 'worldforge-map') throw new Error('This isn’t a WorldForge map file.');
+  for (const e of [...exts.values()]) removeExt(e.ex, e.ez);
+  for (const t of m.terrain?.extend?.tiles || []) addExt(+t.x, +t.z, +t.height);
   strokes = (m.terrain?.strokes || []).map(s => ({ op: s.op, r: +s.r, s: +s.s, k: +s.k, t: +s.t, pts: (s.pts || []).map(p => [+p[0], +p[1]]) }));
   paintStrokes = (m.terrain?.paint?.strokes || []).map(s => ({ layer: String(s.layer), r: +s.r, s: +s.s, pts: (s.pts || []).map(p => [+p[0], +p[1]]) }));
   for (const i of [...removed.keys()]) restorePiece(i, false);
@@ -1356,7 +1369,7 @@ function loadMap(m) {
   dungeons = Array.isArray(m.dungeons) ? m.dungeons : null;
   $('mapName').value = m.name || ''; $('mapUrl').value = m.url || '';
   undoStack = []; redoStack = []; syncUndo(); state.sel = null;
-  replayAll(); replayPaint(); rebuildMarkers(); renderSide(); afterChange();
+  replayAll(); replayPaint(); drawExpand(); rebuildMarkers(); renderSide(); afterChange();
 }
 const fileName = () => (($('mapName').value.trim() || 'map').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'map') + '.wfmap.json';
 $('saveBtn').onclick = async () => {
@@ -1415,12 +1428,116 @@ function afterChange() {
   const scn = objects.filter(o => o.kind === 'scenery').length;
   const size = JSON.stringify(mapFile()).length;
   $('stats').innerHTML = '';
-  for (const [k, v] of [['Dungeons', dungeons ? dungeons.length : 0], ['Brush strokes', strokes.length], ['Paint strokes', paintStrokes.length], ['Brush dabs', dabs], ['Spawners', sp], ['Other things', objects.length - sp - scn], ['Map pieces placed', scn], ['Map pieces removed', removed.size], ['File size', size > 1e6 ? (size / 1e6).toFixed(1) + ' MB' : Math.ceil(size / 1024) + ' KB']]) {
+  for (const [k, v] of [['Dungeons', dungeons ? dungeons.length : 0], ['Brush strokes', strokes.length], ['Paint strokes', paintStrokes.length], ['Land added', exts.size ? exts.size * 0.25 + ' km²' : 'none'], ['Brush dabs', dabs], ['Spawners', sp], ['Other things', objects.length - sp - scn], ['Map pieces placed', scn], ['Map pieces removed', removed.size], ['File size', size > 1e6 ? (size / 1e6).toFixed(1) + ' MB' : Math.ceil(size / 1024) + ' KB']]) {
     const s = document.createElement('span'); const b = document.createElement('b'); b.textContent = v; s.append(k + ' ', b); $('stats').append(s);
   }
   try { localStorage.setItem('worldforge.draft', JSON.stringify(mapFile())); } catch {}
 }
 $('mapName').oninput = afterChange; $('mapUrl').oninput = afterChange;
+
+// ================================================================ expand the map: new land in 512 m tiles around the edge
+function landBounds() {      // game x/z of all ground: [minX, minZ, maxX, maxZ]
+  let a = 0, b = 0, c = 8, d = 8;
+  for (const e of exts.values()) { a = Math.min(a, e.ex); b = Math.min(b, e.ez); c = Math.max(c, e.ex + 1); d = Math.max(d, e.ez + 1); }
+  return [ORIGIN + a * EXT, ORIGIN + b * EXT, ORIGIN + c * EXT, ORIGIN + d * EXT];
+}
+const hasLand = (ex, ez) => (ex >= 0 && ez >= 0 && ex < 8 && ez < 8) || exts.has(extKey(ex, ez));
+// a sensible height for a new tile: the ground 150-300 m outside it (inside the old map that's the flat land before the drop)
+function autoHeight(ex, ez) {
+  const vals = [];
+  for (let k = 0; k < 400; k++) {
+    const side = k % 4, f = (k >> 2) / 100, dist = 150 + (k % 7) * 25;
+    let i = ex * EXT + f * EXT, j = ez * EXT + f * EXT;
+    if (side === 0) j = ez * EXT - dist; else if (side === 1) j = (ez + 1) * EXT + dist; else if (side === 2) i = ex * EXT - dist; else i = (ex + 1) * EXT + dist;
+    const v = gH(Math.round(i), Math.round(j)); if (v === v && v > 2) vals.push(v);
+  }
+  if (!vals.length) return 100;
+  vals.sort((p, q) => p - q); return +vals[Math.floor(vals.length / 2)].toFixed(1);
+}
+function addExt(ex, ez, height) {
+  const e = { ex, ez, height, h: new Float32Array(EXT * EXT).fill(height) };
+  exts.set(extKey(ex, ez), e);
+  for (let a = 0; a < EXT / T; a++) for (let b = 0; b < EXT / T; b++) addRenderTile(ex * (EXT / T) + a, ez * (EXT / T) + b);
+  return e;
+}
+function removeExt(ex, ez) {
+  exts.delete(extKey(ex, ez));
+  for (let a = 0; a < EXT / T; a++) for (let b = 0; b < EXT / T; b++) dropRenderTile(ex * (EXT / T) + a, ez * (EXT / T) + b);
+}
+// "fill the drop": a flatten stroke along every edge the new tile shares with land, bridging the old cliff
+function seamStroke(ex, ez, height) {
+  const pts = [], x0 = ORIGIN + ex * EXT, z0 = ORIGIN + ez * EXT;
+  const edge = (ax, az, bx, bz) => { for (let q = 0; q <= 34; q++) pts.push([+(ax + (bx - ax) * q / 34).toFixed(2), +(az + (bz - az) * q / 34).toFixed(2)]); };
+  if (hasLand(ex, ez - 1)) edge(x0, z0, x0 + EXT, z0);
+  if (hasLand(ex, ez + 1)) edge(x0, z0 + EXT, x0 + EXT, z0 + EXT);
+  if (hasLand(ex - 1, ez)) edge(x0, z0, x0, z0 + EXT);
+  if (hasLand(ex + 1, ez)) edge(x0 + EXT, z0, x0 + EXT, z0 + EXT);
+  return pts.length ? { op: 'flatten', r: 90, s: 0, k: 1, t: height, pts } : null;
+}
+const expandGroup = new THREE.Group(); world.add(expandGroup);
+const expMat = { add: new THREE.MeshBasicMaterial({ color: 0x7fd1b9, transparent: true, opacity: 0.22, side: THREE.DoubleSide, depthWrite: false }),
+  added: new THREE.MeshBasicMaterial({ color: 0xffb05a, transparent: true, opacity: 0.16, side: THREE.DoubleSide, depthWrite: false }) };
+const expGeo = new THREE.PlaneGeometry(EXT - 16, EXT - 16); expGeo.rotateX(-Math.PI / 2);
+function drawExpand() {
+  for (const c of [...expandGroup.children]) { expandGroup.remove(c); if (c.geometry !== expGeo) c.geometry.dispose(); }
+  if (!state.expand) return;
+  const B = landBounds(), seen = new Set();
+  const slot = (ex, ez, kind) => {
+    const k = extKey(ex, ez); if (seen.has(k)) return; seen.add(k);
+    const y = kind === 'added' ? exts.get(k).height + 2 : (state.newHeight ?? autoHeight(ex, ez)) + 2;
+    const m = new THREE.Mesh(expGeo, expMat[kind]); m.position.set(ORIGIN + (ex + 0.5) * EXT, y, ORIGIN + (ez + 0.5) * EXT);
+    m.userData.exp = { ex, ez, kind }; expandGroup.add(m);
+    const ol = new THREE.LineSegments(new THREE.EdgesGeometry(expGeo), new THREE.LineBasicMaterial({ color: kind === 'add' ? 0x7fd1b9 : 0xffb05a }));
+    ol.position.copy(m.position); expandGroup.add(ol);
+  };
+  for (const e of exts.values()) slot(e.ex, e.ez, 'added');
+  const all = [[0, 0, 8, 8], ...[...exts.values()].map(e => [e.ex, e.ez, e.ex + 1, e.ez + 1])];
+  for (const [a, b, c, d] of all) for (let ex = a - 1; ex <= c; ex++) for (let ez = b - 1; ez <= d; ez++) if (!hasLand(ex, ez)) slot(ex, ez, 'add');
+}
+const eray = new THREE.Raycaster();
+function pickExpand(cx, cy) {
+  const r = canvas.getBoundingClientRect(); ndc.set(((cx - r.left) / r.width) * 2 - 1, -((cy - r.top) / r.height) * 2 + 1);
+  eray.setFromCamera(ndc, camera); const hit = eray.intersectObjects(expandGroup.children.filter(c => c.isMesh), false)[0];
+  return hit ? hit.object.userData.exp : null;
+}
+function expandClick(cx, cy) {
+  const p = pickExpand(cx, cy); if (!p) return false;
+  if (p.kind === 'add') {
+    const height = state.newHeight ?? autoHeight(p.ex, p.ez);
+    addExt(p.ex, p.ez, height);
+    const st = state.fillDrop !== false ? seamStroke(p.ex, p.ez, height) : null;
+    if (st) strokes.push(st);
+    pushUndo({ type: 'expand', add: true, ex: p.ex, ez: p.ez, height, stroke: st });
+    setStatus(`Added 512 m of land at ${height} m.` + (st ? ' The old edge was filled in to meet it.' : ''), 'ok');
+  } else {
+    const e = exts.get(extKey(p.ex, p.ez));
+    removeExt(p.ex, p.ez); pushUndo({ type: 'expand', add: false, ex: p.ex, ez: p.ez, height: e.height, stroke: null });
+    setStatus('Removed that tile of new land.', 'ok');
+  }
+  replayAll(); drawExpand(); renderSide(); afterChange(); return true;
+}
+$('expandBtn').onclick = () => { state.expand = !state.expand; $('expandBtn').setAttribute('aria-pressed', String(state.expand)); drawExpand(); renderSide();
+  if (state.expand) $('wholeBtn').click(); };
+function renderExpandSide(side) {
+  const h = document.createElement('h2'); h.textContent = 'Expand the map'; side.append(h);
+  const n = document.createElement('div'); n.className = 'note';
+  n.textContent = 'Green squares are places you can add land, in 512 m tiles. Click one to add it; click an orange square to take it away again. New land starts flat; shape and paint it with the brushes like any other ground.';
+  side.append(n);
+  const f = document.createElement('div'); f.className = 'field';
+  const l = document.createElement('label'); l.className = 'label'; l.htmlFor = 'newHeight'; l.textContent = 'Height of new land (m)';
+  const inp = document.createElement('input'); inp.type = 'number'; inp.id = 'newHeight'; inp.step = '1'; inp.min = '0'; inp.max = String(HMAX); inp.placeholder = 'Automatic'; inp.value = state.newHeight ?? '';
+  inp.onchange = () => { state.newHeight = inp.value === '' ? null : Math.max(0, Math.min(HMAX, +inp.value)); drawExpand(); };
+  const hint = document.createElement('div'); hint.className = 'note'; hint.textContent = 'Leave it empty to match the flat land next to each tile.';
+  f.append(l, inp, hint); side.append(f);
+  const c = document.createElement('label'); c.className = 'check'; const cb = document.createElement('input'); cb.type = 'checkbox'; cb.id = 'fillDrop'; cb.checked = state.fillDrop !== false;
+  cb.onchange = () => { state.fillDrop = cb.checked; }; c.append(cb, document.createTextNode('Fill in the drop at the old edge'));
+  side.append(c);
+  const L = landBounds(); const m = document.createElement('div'); m.className = 'mono';
+  m.textContent = `${exts.size} tile${exts.size === 1 ? '' : 's'} added · map is ${(L[2] - L[0]) / 1000} × ${(L[3] - L[1]) / 1000} km`; side.append(m);
+  const w = document.createElement('div'); w.className = 'note';
+  w.textContent = 'The mods add this land to the game as extra terrain next to the original. Players need the client mod to stand on it.'; side.append(w);
+  const done = document.createElement('button'); done.textContent = 'Done'; done.onclick = () => $('expandBtn').click(); side.append(done);
+}
 
 // ================================================================ ground paint layers from the cache
 async function loadGround() {
@@ -1465,7 +1582,7 @@ async function boot() {
   setTool('raise');
   await loadPrefabIndex(); await loadSceneryIndex(); await loadGround(); renderPaintLayers();
   let draft = null; try { draft = JSON.parse(localStorage.getItem('worldforge.draft') || 'null'); } catch {}
-  if (draft && (draft.terrain?.strokes?.length || draft.terrain?.paint?.strokes?.length || draft.objects?.length || draft.scenery?.length || draft.remove?.length)) { try { loadMap(draft); setStatus('Picked up where you left off.', 'ok'); } catch {} }
+  if (draft && (draft.terrain?.extend?.tiles?.length || draft.terrain?.strokes?.length || draft.terrain?.paint?.strokes?.length || draft.objects?.length || draft.scenery?.length || draft.remove?.length)) { try { loadMap(draft); setStatus('Picked up where you left off.', 'ok'); } catch {} }
   else afterChange();
   renderPrefabs(); renderSide();
   goTo(...TOWN, 700);

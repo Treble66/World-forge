@@ -6,6 +6,7 @@ The full-detail version of the WorldForge editor. It reads **your own copy of A 
 - The world's buildings, trees, rocks and cliffs with their real textures, switching between three detail levels as you move closer.
 - A 3D preview of anything before you place it.
 - **Paint** the ground with the game's own ground layers (grass, dirt, rock and so on, read from your copy of the game), and see the ground in its real colours.
+- **Expand the map** ("Expand map" above the view): add new land around the edge in 512 m tiles, starting flat at the height of the land next to it, with the old drop at the edge filled in. Shape and paint it like the rest.
 - Maps save straight into the `maps` folder.
 - **Dungeons** (the "Dungeons…" button, or open `/dungeon.html`): build shrine dungeons under the map. Draw rooms on a grid, stamp ready-made theme rooms for each shrine, open doorways, place game pieces and guardians, link floors with stairs, and see it in 3D from inside. Walls, floors and corners are the game's own ruins objects (the ruins floor slab, sliding wall block and crystal pillar), which the server spawns as they are so everyone sees them; or, if you pick them instead, copies of the world's map pieces stretched to fit (those need the client mod). Each dungeon sits 120 m below its shrine and is saved into the map file's `dungeons` section.
 
@@ -63,3 +64,7 @@ The guardian models in `app/guardians` are by guillaume.biju-duval (Sketchfab), 
 ## Ground paint in the map file
 
 `terrain.paint` holds `layers` (the ground layers: `id`, `name`, `index` in the game's own list, `color`), `source` (`megasplat`, `alphamap` or `generic` when the cache had no layers) and `strokes` [{`layer`, `r`, `s`, `pts`}]. The grid is 2 m. Each dab with falloff f = (1 - (d/r)²)² adds a = s·f: a point already showing that layer gains a, any other layer loses a and is replaced once it drops below zero, and `clear` only takes away.
+
+## Expanded land in the map file
+
+`terrain.extend` = {`tile`: 512, `tiles`: [{`x`, `z`, `height`}]}. Tile (x, z) covers game x from -2048 + 512·x to -2048 + 512·(x + 1), the same for z; the game's own terrain is tiles 0-7. All heights form one 1 m grid: a point inside the game's terrain belongs to it, any other point to the tile it falls in, which starts flat at its `height`. Height strokes run over that whole grid (the smooth brush treats missing neighbours as the point itself). For the game, each tile is a 513 × 513 Unity terrain read from the grid, placed next to the original.
