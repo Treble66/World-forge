@@ -536,7 +536,7 @@ def process_bundle(objs, fn=""):
                     if mk not in prims: prims[mk] = (mat, Prim())
                     put_piece(prims[mk][1], P, used, Nn, U, R, tri, nl, flip, vc)
                 fname = f"{safe(base_name(pc['name']))}_{len(scenery_types)}.glb"
-                size = write_glb(os.path.join(CACHE, "scenery", "types", fname), prims)
+                size = write_glb(os.path.join(CACHE, "scenery", "types", fname), prims, "../../tex/")
                 if size:
                     lo = [min(p[k] for (_, P, *_r) in pc["lod0"] for p in P) for k in range(3)]
                     hi = [max(p[k] for (_, P, *_r) in pc["lod0"] for p in P) for k in range(3)]
@@ -552,7 +552,7 @@ def process_bundle(objs, fn=""):
 
 # ---------------------------------------------------------------- glTF binary writer
 def srgb_to_linear(c): return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
-def write_glb(path, prims):
+def write_glb(path, prims, tex_prefix=None):
     bin_ = bytearray(); views = []; accessors = []; gmats = []; textures = []; images = []; img_index = {}; prim_json = []
     def view(data, target=None):
         while len(bin_) % 4: bin_.append(0)
@@ -578,7 +578,7 @@ def write_glb(path, prims):
         gm = {"name": (mat or {}).get("name", "none"), "pbrMetallicRoughness": {"baseColorFactor": [srgb_to_linear(c) for c in col[:3]] + [1.0], "metallicFactor": 0, "roughnessFactor": 1}}
         if mat and mat.get("tex"):
             if mat["tex"] not in img_index:
-                images.append({"uri": "../tex/" + mat["tex"]}); textures.append({"source": len(images) - 1}); img_index[mat["tex"]] = len(textures) - 1
+                images.append({"uri": (tex_prefix or "../tex/") + mat["tex"]}); textures.append({"source": len(images) - 1}); img_index[mat["tex"]] = len(textures) - 1
             gm["pbrMetallicRoughness"]["baseColorTexture"] = {"index": img_index[mat["tex"]]}
         if mat and mat.get("cutout"): gm["alphaMode"] = "MASK"; gm["alphaCutoff"] = 0.5; gm["doubleSided"] = True
         ex = {}

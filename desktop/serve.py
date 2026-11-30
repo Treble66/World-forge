@@ -62,6 +62,7 @@ class Handler(SimpleHTTPRequestHandler):
             return self.send_json(200, sorted(out, key=lambda m: -m["modified"]))
         if path.startswith("/api/maps/"):
             return self.send_file(os.path.join(MAPS, safe_name(path[len("/api/maps/"):])))
+        if path.startswith("/cache/scenery/tex/"): path = "/cache/tex/" + path[len("/cache/scenery/tex/"):]
         if path.startswith("/cache/"):
             p = self.resolve(CACHE, path[len("/cache/"):])
             return self.send_file(p) if p else self.send_json(403, {"error": "no"})

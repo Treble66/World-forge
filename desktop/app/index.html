@@ -421,7 +421,10 @@ function objY(o) { return o.ground ? heightAt(H, o.x, o.z) + (o.dy || 0) : o.y; 
 // ---------------------------------------------------------------- the world's scenery from your local cache: 128 m tiles, three detail levels
 const scenery = new THREE.Group(); world.add(scenery);
 let WIDX = null; const wtiles = []; let wloading = 0;
-const gltf = new THREE.GLTFLoader();
+// the map-piece models sit one folder deeper (cache/scenery/types/) than the textures they point to with "../tex/"
+const gltfManager = new THREE.LoadingManager();
+gltfManager.setURLModifier(url => url.replace(/\/cache\/scenery\/tex\//, '/cache/tex/'));
+const gltf = new THREE.GLTFLoader(gltfManager);
 // materials from the cache can need two extras the standard material doesn't do:
 //  atlas: each vertex carries the rectangle of a shared texture sheet to repeat its texture in (_rect)
 //  ramp:  a greyscale texture recoloured by 2 or 3 colours (rocks, cloth, leather...)
