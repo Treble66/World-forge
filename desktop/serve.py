@@ -20,8 +20,18 @@ def safe_name(n):
     if not n.endswith(".wfmap.json"): n += ".wfmap.json"
     return n
 
+import traceback
 class Handler(SimpleHTTPRequestHandler):
     def log_message(self, fmt, *a): pass
+    def handle_one_request(self):
+        try:
+            super().handle_one_request()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except Exception:
+            print("Error while answering", getattr(self, "path", "?")); traceback.print_exc()
+            try: self.send_json(500, {"error": "WorldForge hit an error, see its window"})
+            except Exception: pass
     def send_json(self, code, obj):
         b = json.dumps(obj).encode()
         self.send_response(code); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
@@ -78,12 +88,16 @@ class Handler(SimpleHTTPRequestHandler):
 def main():
     if not os.path.exists(os.path.join(CACHE, "terrain.bin")):
         print("There's no cache yet. Run:  py build_cache.py   (it reads your game files; WorldForge.bat runs it for you)")
-    try:
-        srv = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
-    except OSError:
-        print(f"Port {PORT} is busy - WorldForge may already be running. Opening it in your browser.")
-        webbrowser.open(f"http://127.0.0.1:{PORT}/"); return
-    url = f"http://127.0.0.1:{PORT}/"
+    srv, port = None, PORT
+    for port in range(PORT, PORT + 20):
+        try:
+            srv = ThreadingHTTPServer(("127.0.0.1", port), Handler); break
+        except OSError:
+            if port == PORT:
+                print(f"Port {PORT} is taken, probably by an older WorldForge window that's still open (close it to free it). Using another port.")
+    if srv is None:
+        print("Couldn't find a free port between", PORT, "and", PORT + 19); return
+    url = f"http://127.0.0.1:{port}/"
     print("WorldForge Desktop is running at", url)
     print("Saved maps go in", MAPS)
     print("Close this window to stop it.")
