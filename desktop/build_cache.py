@@ -121,7 +121,7 @@ def export_terrain(UnityPy):
                     tx = deref(te.m_Texture)
                     out.append(f"tex {n}: {getattr(tx, 'm_Name', None)} {type(tx).__name__ if tx is not None else ''} "
                                f"{getattr(tx, 'm_Width', '')}x{getattr(tx, 'm_Height', '')} depth {getattr(tx, 'm_Depth', '')} "
-                               f"scale {v3(list(v4(te.m_Scale)) + [0]) if hasattr(te, 'm_Scale') else ''}")
+                               f"scale {[float(getattr(te.m_Scale, 'x', 0)), float(getattr(te.m_Scale, 'y', 0))] if hasattr(te, 'm_Scale') else ''}")
                 for n, v in pairs(p.m_Floats): out.append(f"float {n} = {v}")
                 for n, c in pairs(p.m_Colors): out.append(f"color {n} = {v4(c) if hasattr(c, 'x') else [c.r, c.g, c.b, c.a]}")
                 out.append("keywords " + str(getattr(mt, "m_ShaderKeywords", "")))
@@ -207,6 +207,23 @@ def save_texture(tx_reader):
         fn = None
     tex_files[k] = fn
     return fn
+GUESS = [(r"leaf|leaves|bush|tree|fern|vine|foliage|hedge|moss|grass", [0.30, 0.45, 0.20]),
+         (r"trunk|bark|log|stump|root", [0.38, 0.29, 0.20]),
+         (r"roof", [0.45, 0.25, 0.20]),
+         (r"wood|plank|fence|house|building|hall|tavern|shop|door|table|chair|bench|crate|barrel|cart|bridge|stair|post|beam|deck|shelf", [0.55, 0.42, 0.28]),
+         (r"metal|iron|anvil|forge|pipe|gear|chain", [0.45, 0.46, 0.48]),
+         (r"sand|dirt|path|mound", [0.55, 0.47, 0.34]),
+         (r"water|river|pond|lake", [0.25, 0.42, 0.55]),
+         (r"crystal|gem", [0.55, 0.45, 0.75]),
+         (r"rock|stone|boulder|cliff|terrain|wall|arch|slope|spire|ruin|brick|pillar|statue|mountain", [0.47, 0.46, 0.43])]
+def guess_colour(*names):
+    n = " ".join(x or "" for x in names).lower()
+    for rx, c in GUESS:
+        if re.search(rx, n): return c + [1]
+    return None
+SKIP_SHADER = re.compile(r"(particle|transparent|fade|additive|decal|shadow|blend|unlit/transparent|depthfade|panning|skybox|hidden/)", re.I)
+SKIP_MAT = re.compile(r"(shadow|decal|blob|_ao_|ambient ?occlusion|fx|glow|light ?shaft|godray)", re.I)
+mat_lines = []
 def material(mp):
     r = reader(mp)
     if r is None: return None
@@ -215,26 +232,48 @@ def material(mp):
     m = None
     try: m = parse(r)
     except Exception: pass
-    info = {"key": f"{k[0]}:{k[1]}", "name": getattr(m, "m_Name", "?"), "color": None, "tex": None, "cutout": False, "atlas": False, "shader": ""}
+    info = {"key": f"{k[0]}:{k[1]}", "name": getattr(m, "m_Name", "?"), "color": None, "tex": None, "cutout": False, "atlas": False, "shader": "", "skip": False, "ramp": None}
     if m is not None:
         sh = deref(m.m_Shader)
         info["shader"] = str(getattr(getattr(sh, "m_ParsedForm", None), "m_Name", getattr(sh, "m_Name", "")) or "")
         props = m.m_SavedProperties
-        cols = {}
+        cols, floats, texnames = {}, {}, {}
         for n, c in pairs(props.m_Colors):
             try: cols[n] = [float(c.r), float(c.g), float(c.b), float(c.a)]
             except Exception: pass
+        for n, v in pairs(props.m_Floats):
+            try: floats[n] = float(v)
+            except Exception: pass
+        main_tr = None
+        for n, te in pairs(props.m_TexEnvs):
+            tr = reader(te.m_Texture)
+            if tr is None: continue
+            try: texnames[n] = getattr(parse(tr), "m_Name", "?")
+            except Exception: texnames[n] = "?"
+            if main_tr is None and n in ("_MainTex", "_BaseMap", "_Albedo", "_MainTex_Atlas", "_GreyTex", "_RampTex") and tr.type.name == "Texture2D": main_tr = tr
+        sl = info["shader"].lower(); nl = info["name"].lower()
+        info["skip"] = bool(SKIP_SHADER.search(info["shader"]) or SKIP_MAT.search(info["name"]))
         info["color"] = cols.get("_Color") or cols.get("_BaseColor") or cols.get("_ColorB") or cols.get("_ColorA")
-        if TEXTURES:
-            for n, te in pairs(props.m_TexEnvs):
-                if n in ("_MainTex", "_BaseMap", "_Albedo", "_MainTex_Atlas"):
-                    tr = reader(te.m_Texture)
-                    if tr is not None and tr.type.name == "Texture2D":
-                        info["tex"] = save_texture(tr)
-                        if info["tex"]: break
-        s = (info["shader"] + " " + info["name"]).lower()
-        info["cutout"] = any(w in s for w in ("cutout", "foliage", "leaves", "leaf", "alphatest", "grass")) or bool(info["tex"] and info["tex"].endswith(".png"))
-        info["atlas"] = "atlas" in s
+        tex_name = (texnames.get("_MainTex") or "").lower()
+        # colour ramps: a greyscale texture recoloured by 2 or 3 colours (rocks, leather, rope, cloth...)
+        if "ramp" in sl or "grey" in tex_name or "metal" in sl:
+            if "_Color1" in cols and "_Color2" in cols and "_Color" in cols:
+                info["ramp"] = {"mode": 3, "a": cols["_Color"], "b": cols["_Color1"], "c": cols["_Color2"], "p": floats.get("_Color1Position", 0.5), "ch": 0}
+            elif "_ColorA" in cols and "_ColorB" in cols:
+                info["ramp"] = {"mode": 2, "a": cols["_ColorA"], "b": cols["_ColorB"], "ch": 1 if "metal" in sl else 0}
+            elif "_ColorA" in cols and "_Color" in cols:
+                info["ramp"] = {"mode": 2, "a": cols["_ColorA"], "b": cols["_Color"], "ch": 0}
+        if TEXTURES and main_tr is not None:
+            info["tex"] = save_texture(main_tr)
+        # holes only for materials that really cut out (leaves, grass cards...), not because a texture happens to carry alpha
+        info["cutout"] = bool(info["tex"]) and (any(w in sl for w in ("cutout", "foliage", "alphatest", "leaves", "leaf", "grass")) or
+                                                 (floats.get("_Mode", 0) == 1 and "standard" in sl))
+        info["atlas"] = "atlas" in sl or "atlas" in nl
+        if info["ramp"]: info["color"] = [1, 1, 1, 1]
+        elif not info["tex"] and (info["color"] is None or min(info["color"][:3]) > 0.9):
+            info["color"] = guess_colour(info["name"], info["shader"], tex_name) or info["color"]
+        mat_lines.append(f"{info['name']} | {info['shader']} | tex {texnames} | colors {cols} | floats {{{', '.join(f'{a}: {round(b, 3)}' for a, b in floats.items())}}} | "
+                         f"skip {info['skip']} cutout {info['cutout']} atlas {info['atlas']} ramp {bool(info['ramp'])}")
     mat_info[k] = info
     return info
 
@@ -392,6 +431,10 @@ def process_bundle(objs):
                 if not got: continue
                 P, used, size, cx, cz = got
                 mat = material(mats[min(si, len(mats) - 1)]) if mats else None
+                if mat and mat.get("skip"): stats["skipped"] += 1; continue
+                if not batched and abs(cx) < 15 and abs(cz) < 15: continue     # prefab content sitting at the origin, not placed in the world
+                if mat and not mat.get("tex") and mat.get("color") is None:
+                    g = guess_colour(name); mat = dict(mat, color=g) if g else mat
                 for level in sorted(lv):
                     if not in_lod and size < MIN_SIZE[level]: continue
                     emit(level, mat, P, used, Nn, U, R, tri, nmat, cx, cz, det < 0)
@@ -429,7 +472,15 @@ def write_glb(path, prims):
                 images.append({"uri": "../tex/" + mat["tex"]}); textures.append({"source": len(images) - 1}); img_index[mat["tex"]] = len(textures) - 1
             gm["pbrMetallicRoughness"]["baseColorTexture"] = {"index": img_index[mat["tex"]]}
         if mat and mat.get("cutout"): gm["alphaMode"] = "MASK"; gm["alphaCutoff"] = 0.5; gm["doubleSided"] = True
-        if mat and mat.get("atlas"): gm["extras"] = {"atlas": True}
+        ex = {}
+        if mat and mat.get("atlas"): ex["atlas"] = True
+        if mat and mat.get("ramp") and mat.get("tex"):
+            rp = mat["ramp"]; lin = lambda c: [srgb_to_linear(x) for x in c[:3]]
+            ex["ramp"] = {"mode": rp["mode"], "a": lin(rp["a"]), "b": lin(rp["b"]), "c": lin(rp.get("c", rp["b"])), "p": rp.get("p", 0.5), "ch": rp.get("ch", 0)}
+        elif mat and mat.get("ramp"):
+            rp = mat["ramp"]; mid = [(rp["a"][i] + rp["b"][i]) / 2 for i in range(3)]
+            gm["pbrMetallicRoughness"]["baseColorFactor"] = [srgb_to_linear(c) for c in mid] + [1.0]
+        if ex: gm["extras"] = ex
         gmats.append(gm)
         prim_json.append({"attributes": attrs, "indices": ind, "material": len(gmats) - 1})
     if not prim_json: return 0
@@ -494,6 +545,8 @@ def main():
         if i % 20 == 0:
             log(f"  map pieces {i}/{len(idx['map'])}: {stats['objects']} objects, triangles per level {stats['tris']}, {len(tex_files)} textures, {time.time() - t0:.0f} s")
     # write tiles
+    for f in os.listdir(os.path.join(CACHE, "world")):
+        if f.endswith(".glb"): os.remove(os.path.join(CACHE, "world", f))
     index = {"tile": TILE, "origin": -2048, "levels": LEVELS, "tiles": []}
     bykey = {}
     for (tx, tz, lvl), prims in tiles.items():
@@ -504,6 +557,7 @@ def main():
         e["levels"][lvl] = {"file": fn, "tris": sum(len(p.idx) // 3 for p in prims.values()), "bytes": size}
     index["tiles"] = sorted(bykey.values(), key=lambda e: (e["z"], e["x"]))
     json.dump(index, open(os.path.join(CACHE, "world", "index.json"), "w"), separators=(",", ":"))
+    open(os.path.join(CACHE, "materials.txt"), "w", encoding="utf-8").write("\n".join(sorted(mat_lines)))
     log(f"Done in {time.time() - t0:.0f} s: {len(index['tiles'])} tiles, {stats}")
     save_log()
 

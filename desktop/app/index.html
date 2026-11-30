@@ -415,25 +415,42 @@ function objY(o) { return o.ground ? heightAt(H, o.x, o.z) + (o.dy || 0) : o.y; 
 const scenery = new THREE.Group(); scene.add(scenery);
 let WIDX = null; const wtiles = []; let wloading = 0;
 const gltf = new THREE.GLTFLoader();
-const atlasPatch = shader => {
-  shader.vertexShader = shader.vertexShader.replace('#include <uv_pars_vertex>', '#include <uv_pars_vertex>\nattribute vec4 _rect;\nvarying vec4 vRect;')
-    .replace('#include <uv_vertex>', '#include <uv_vertex>\nvRect = _rect;');
-  shader.fragmentShader = shader.fragmentShader.replace('#include <uv_pars_fragment>', '#include <uv_pars_fragment>\nvarying vec4 vRect;')
-    .replace('#include <map_fragment>', `#ifdef USE_MAP
-      vec2 uu = vec2(vUv.x, 1.0 - vUv.y);
-      vec2 au = vRect.xy + fract(uu) * vRect.zw;
-      vec4 texelColor = texture2D(map, vec2(au.x, 1.0 - au.y));
-      texelColor = mapTexelToLinear(texelColor);
-      diffuseColor *= texelColor;
-    #endif`);
-};
+// materials from the cache can need two extras the standard material doesn't do:
+//  atlas: each vertex carries the rectangle of a shared texture sheet to repeat its texture in (_rect)
+//  ramp:  a greyscale texture recoloured by 2 or 3 colours (rocks, cloth, leather...)
+function patchMaterial(m) {
+  const atlas = !!m.userData.atlas, ramp = m.userData.ramp;
+  if (!atlas && !ramp) return;
+  m.onBeforeCompile = shader => {
+    if (ramp) {
+      shader.uniforms.rampA = { value: new THREE.Vector3(...ramp.a) };
+      shader.uniforms.rampB = { value: new THREE.Vector3(...ramp.b) };
+      shader.uniforms.rampC = { value: new THREE.Vector3(...ramp.c) };
+      shader.uniforms.rampP = { value: Math.min(0.999, Math.max(0.001, ramp.p ?? 0.5)) };
+    }
+    if (atlas) shader.vertexShader = shader.vertexShader.replace('#include <uv_pars_vertex>', '#include <uv_pars_vertex>\nattribute vec4 _rect;\nvarying vec4 vRect;')
+      .replace('#include <uv_vertex>', '#include <uv_vertex>\nvRect = _rect;');
+    shader.fragmentShader = shader.fragmentShader.replace('#include <uv_pars_fragment>', '#include <uv_pars_fragment>\n' +
+        (atlas ? 'varying vec4 vRect;\n' : '') + (ramp ? 'uniform vec3 rampA; uniform vec3 rampB; uniform vec3 rampC; uniform float rampP;\n' : ''))
+      .replace('#include <map_fragment>', `#ifdef USE_MAP
+        vec2 su = vUv;
+        ${atlas ? 'vec2 uu = vec2(vUv.x, 1.0 - vUv.y); vec2 au = vRect.xy + fract(uu) * vRect.zw; su = vec2(au.x, 1.0 - au.y);' : ''}
+        vec4 texelColor = texture2D(map, su);
+        ${ramp ? `float t = ${ramp.ch === 1 ? 'texelColor.g' : 'texelColor.r'};
+        vec3 rc = ${ramp.mode === 3 ? 't < rampP ? mix(rampA, rampB, t / rampP) : mix(rampB, rampC, (t - rampP) / (1.0 - rampP))' : 'mix(rampA, rampB, t)'};
+        diffuseColor.rgb *= rc; diffuseColor.a *= texelColor.a;` : 'texelColor = mapTexelToLinear(texelColor); diffuseColor *= texelColor;'}
+      #endif`);
+  };
+  m.customProgramCacheKey = () => 'wf-' + (atlas ? 'a' : '') + (ramp ? 'r' + ramp.mode + ramp.ch : '');
+  m.needsUpdate = true;
+}
 function fixMaterials(root) {
   root.traverse(o => {
     if (!o.isMesh) return;
     const mats = Array.isArray(o.material) ? o.material : [o.material];
     for (const m of mats) {
-      if (m.userData && m.userData.atlas && !m.userData.patched) { m.onBeforeCompile = atlasPatch; m.userData.patched = true; m.needsUpdate = true; }
-      if (m.map) { m.map.anisotropy = 4; }
+      if (!m.userData.patched) { patchMaterial(m); m.userData.patched = true; }
+      if (m.map) m.map.anisotropy = 4;
     }
   });
 }
