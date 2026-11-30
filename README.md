@@ -4,6 +4,8 @@ A map editor for **A Township Tale** servers. Reshape the overworld, place objec
 
 **Open the editor:** https://treble66.github.io/World-forge/ (once GitHub Pages is turned on for this repository).
 
+There's also **[WorldForge Desktop](desktop/)**: the full-detail version that reads your own game files (1 m ground, textured buildings and trees that sharpen as you get closer, 3D previews). This web version stays as the no-install backup.
+
 ## Using the editor
 
 - **Raise, Lower, Flatten, Smooth**: drag on the map with the left mouse button. Right-drag moves the view, scroll zooms.

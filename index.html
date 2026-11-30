@@ -166,6 +166,7 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
     <canvas id="stage"></canvas>
     <div class="stagebar">
       <button class="chip" id="townBtn">Go to town</button>
+      <button class="chip" id="wholeBtn">Whole map</button>
       <button class="chip" id="topBtn">Top-down</button>
       <button class="chip" id="gridBtn" aria-pressed="false">Chunk grid</button>
       <button class="chip" id="diffBtn" aria-pressed="false">Show changes</button>
@@ -198,7 +199,7 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
     <div class="note">Terrain edits are saved as brush strokes, so the mod repeats them on the game's full-detail ground (1 m apart; this preview is 4 m). Your work is kept in this browser until you clear it.</div>
     <div class="inline"><button class="danger small" id="clearBtn">Start over</button></div>
   </section>
-<footer class="note" style="grid-column:1/-1">Fan-made tool, not affiliated with Alta. Terrain, buildings and part models come from A Township Tale's game files; the spawn-string format is as documented by att-string-transcoder (MIT). Map files you save stay on your computer until you upload them somewhere.</footer>
+<footer class="note" style="grid-column:1/-1">Fan-made tool, not affiliated with Alta. Terrain, buildings and part models come from A Township Tale's game files; the spawn-string format is as documented by att-string-transcoder (MIT). Want full detail? Try <a href="https://github.com/Treble66/world-forge/tree/main/desktop">WorldForge Desktop</a>. Map files you save stay on your computer until you upload them somewhere.</footer>
 </div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
@@ -274,9 +275,9 @@ renderer.outputEncoding = THREE.sRGBEncoding;
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x9fb4c0);
 scene.fog = new THREE.Fog(0x9fb4c0, 1500, 5200);
-const camera = new THREE.PerspectiveCamera(50, 1, 1, 9000);
+const camera = new THREE.PerspectiveCamera(50, 1, 1, 14000);
 const controls = new THREE.OrbitControls(camera, canvas);
-controls.enableDamping = true; controls.maxPolarAngle = Math.PI * 0.495; controls.maxDistance = 5000; controls.minDistance = 8;
+controls.enableDamping = true; controls.maxPolarAngle = Math.PI * 0.495; controls.maxDistance = 6500; controls.minDistance = 8;
 scene.add(new THREE.HemisphereLight(0xdfeaf2, 0x3d3a2c, 0.75));
 const sun = new THREE.DirectionalLight(0xfff1d8, 0.95); sun.position.set(-0.5, 1, 0.35); scene.add(sun);
 
@@ -530,6 +531,7 @@ function resize() {
 }
 function loop() {
   resize(); controls.update();
+  { const d = camera.position.distanceTo(controls.target); scene.fog.near = Math.max(1200, d * 1.4); scene.fog.far = scene.fog.near + 3500 + d; }
   const px = 2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) / Math.max(1, canvas.clientHeight);
   for (const m of markers.children) { const pin = m.userData.pinObj; pin.scale.setScalar(Math.max(0.08, 5 * px * camera.position.distanceTo(m.position))); }
   renderer.render(scene, camera);
@@ -549,7 +551,7 @@ function pickGround(cx, cy) {
   ray.setFromCamera(ndc, camera);
   const o = ray.ray.origin, d = ray.ray.direction;
   let prev = 0, step = 2;
-  for (let t = 0; t < 9000; t += step) {
+  for (let t = 0; t < 14000; t += step) {
     const x = o.x + d.x * t, z = o.z + d.z * t, y = o.y + d.y * t;
     if (x < ORIGIN || z < ORIGIN || x > -ORIGIN || z > -ORIGIN) { if (t > 50 && (Math.abs(x) > 2600 || Math.abs(z) > 2600)) return null; prev = t; step = Math.max(2, t * 0.004); continue; }
     if (y <= heightAt(H, x, z)) {
@@ -801,6 +803,7 @@ document.querySelectorAll('.tool').forEach(b => b.onclick = () => setTool(b.data
 const sync = () => { state.radius = +$('radius').value; state.strength = +$('strength').value; $('radiusOut').textContent = state.radius + ' m'; $('strengthOut').textContent = state.strength + '%'; };
 $('radius').oninput = sync; $('strength').oninput = sync; sync();
 $('townBtn').onclick = () => goTo(...TOWN);
+$('wholeBtn').onclick = () => { controls.target.set(0, 150, 0); camera.position.set(0, 3600, 2600); };
 $('topBtn').onclick = () => { const t = controls.target; camera.position.set(t.x, t.y + Math.max(300, camera.position.distanceTo(t)), t.z + 0.01); };
 $('gridBtn').onclick = toggleGrid;
 $('diffBtn').onclick = () => { state.diff = !state.diff; $('diffBtn').setAttribute('aria-pressed', String(state.diff)); refresh(0, N - 1, 0, N - 1); };

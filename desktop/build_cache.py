@@ -1,0 +1,517 @@
+"""
+WorldForge Desktop - cache builder. Reads YOUR copy of A Township Tale and saves what the editor shows into .\\cache\\
+(nothing is uploaded anywhere). Run it once, and again after a game update:
+
+    py build_cache.py                      (game folder next to this one: ..\\A Township Tale)
+    py build_cache.py "D:\\Games\\A Township Tale"
+    py build_cache.py --no-textures        (faster, much less memory: flat colours only)
+
+Needs:  py -m pip install UnityPy
+
+Writes
+  cache\\terrain.bin              the overworld ground, 4097 x 4097 heights 1 m apart ("ATTH")
+  cache\\terrain_material.txt     what the ground's MegaSplat material uses (for the paint brush, later)
+  cache\\world\\index.json        scenery tiles (128 m) and their detail levels
+  cache\\world\\t_X_Z_lK.glb       scenery for one tile at detail level K (0 = full, 1 = medium, 2 = far)
+  cache\\tex\\*.jpg|png           every texture the scenery uses, once (max 1024 px)
+  cache\\bundles.json             which game file holds what (makes the next run quicker)
+  cache\\log.txt
+"""
+import json, os, re, struct, sys, time, traceback, hashlib
+from array import array
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ARGS = [a for a in sys.argv[1:] if not a.startswith("--")]
+FLAGS = {a for a in sys.argv[1:] if a.startswith("--")}
+TEXTURES = "--no-textures" not in FLAGS
+GAME = ARGS[0] if ARGS else next((p for p in (os.path.join(HERE, "..", "A Township Tale"), os.path.join(HERE, "A Township Tale")) if os.path.isdir(p)), os.path.join(HERE, "..", "A Township Tale"))
+DATA = os.path.join(GAME, "A Township Tale_Data")
+AA = os.path.join(DATA, "StreamingAssets", "aa", "StandaloneWindows64")
+CACHE = os.path.join(HERE, "cache")
+TILE = 128
+TEX_MAX = 1024
+LEVELS = 3
+MIN_SIZE = [0.0, 0.5, 1.5]          # objects without their own detail levels: smallest size kept at each level
+SKIP_NAME = re.compile(r"(^|[^a-z])(grass|grass lo group|collider|collision|trigger|impostor|imposter|shadow ?caster|volume|nav ?mesh|occluder|probe)([^a-z]|$)", re.I)
+
+lines = []
+def log(*a):
+    s = " ".join(str(x) for x in a); print(s, flush=True); lines.append(s)
+def save_log():
+    os.makedirs(CACHE, exist_ok=True)
+    open(os.path.join(CACHE, "log.txt"), "w", encoding="utf-8").write("\n".join(lines))
+
+def parse(o):
+    for n in ("parse_as_object", "read"):
+        f = getattr(o, n, None)
+        if f:
+            try: return f()
+            except TypeError: continue
+    raise RuntimeError("can't parse")
+def reader(p):
+    try:
+        if getattr(p, "m_PathID", 0) == 0: return None
+        return p.deref()
+    except Exception:
+        return None
+def deref(p):
+    r = reader(p)
+    if r is None: return None
+    try: return parse(r)
+    except Exception: return None
+def comps(go):
+    for c in getattr(go, "m_Component", None) or []:
+        p = getattr(c, "component", None) or (c[-1] if isinstance(c, (tuple, list)) else c)
+        r = reader(p)
+        if r is not None: yield r
+def pairs(lst):
+    for p in lst or []:
+        yield (p[0], p[1]) if isinstance(p, (tuple, list)) else (getattr(p, "first", None), getattr(p, "second", None))
+def safe(s): return re.sub(r"[^A-Za-z0-9_.-]+", "_", s or "x")[:60]
+
+# ---------------------------------------------------------------- maths (row-major 3x4 affine as nested lists)
+def trs(p, q, s):
+    x, y, z, w = q
+    r = [[1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+         [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+         [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]]
+    return [[r[i][0] * s[0], r[i][1] * s[1], r[i][2] * s[2], p[i]] for i in range(3)]
+def mul(a, b):
+    return [[a[i][0] * b[0][j] + a[i][1] * b[1][j] + a[i][2] * b[2][j] + (a[i][3] if j == 3 else 0) for j in range(4)] for i in range(3)]
+def v3(v):
+    try: return [float(v.x), float(v.y), float(v.z)]
+    except Exception: return [float(x) for x in list(v)[:3]]
+def v4(v):
+    try: return [float(v.x), float(v.y), float(v.z), float(v.w)]
+    except Exception: return [float(x) for x in list(v)[:4]]
+def normal_matrix(M):
+    a, b, c = M[0][:3], M[1][:3], M[2][:3]
+    det = a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0]) + a[2] * (b[0] * c[1] - b[1] * c[0])
+    if abs(det) < 1e-12: return None, det
+    inv = [[(b[1] * c[2] - b[2] * c[1]) / det, (a[2] * c[1] - a[1] * c[2]) / det, (a[1] * b[2] - a[2] * b[1]) / det],
+           [(b[2] * c[0] - b[0] * c[2]) / det, (a[0] * c[2] - a[2] * c[0]) / det, (a[2] * b[0] - a[0] * b[2]) / det],
+           [(b[0] * c[1] - b[1] * c[0]) / det, (a[1] * c[0] - a[0] * c[1]) / det, (a[0] * b[1] - a[1] * b[0]) / det]]
+    return [[inv[j][i] for j in range(3)] for i in range(3)], det     # inverse transpose
+
+# ---------------------------------------------------------------- terrain
+def export_terrain(UnityPy):
+    files = [os.path.join(DATA, f) for f in ("level4", "level4.resS", "sharedassets4.assets", "sharedassets4.assets.resS") if os.path.exists(os.path.join(DATA, f))]
+    env = UnityPy.load(*files)
+    done = False
+    for obj in env.objects:
+        if obj.type.name == "TerrainData" and not done:
+            td = parse(obj)
+            if getattr(td, "m_Name", "") != "MasterTerrainData": continue
+            hm = td.m_Heightmap
+            heights = list(hm.m_Heights)
+            res = int(getattr(hm, "m_Resolution", 0) or round(len(heights) ** 0.5))
+            with open(os.path.join(CACHE, "terrain.bin"), "wb") as f:
+                f.write(b"ATTH"); f.write(struct.pack("<iii", 1, res, res))
+                f.write(array("H", [max(0, int(h)) for h in heights]).tobytes())
+            log("terrain:", res, "x", res, "scale", v3(hm.m_Scale)); done = True
+        elif obj.type.name == "Terrain":
+            try:
+                t = parse(obj); mt = deref(t.m_MaterialTemplate)
+                if mt is None: continue
+                out = [f"material {mt.m_Name}"]
+                sh = deref(mt.m_Shader)
+                out.append("shader " + str(getattr(getattr(sh, "m_ParsedForm", None), "m_Name", getattr(sh, "m_Name", "?"))))
+                p = mt.m_SavedProperties
+                for n, te in pairs(p.m_TexEnvs):
+                    tx = deref(te.m_Texture)
+                    out.append(f"tex {n}: {getattr(tx, 'm_Name', None)} {type(tx).__name__ if tx is not None else ''} "
+                               f"{getattr(tx, 'm_Width', '')}x{getattr(tx, 'm_Height', '')} depth {getattr(tx, 'm_Depth', '')} "
+                               f"scale {v3(list(v4(te.m_Scale)) + [0]) if hasattr(te, 'm_Scale') else ''}")
+                for n, v in pairs(p.m_Floats): out.append(f"float {n} = {v}")
+                for n, c in pairs(p.m_Colors): out.append(f"color {n} = {v4(c) if hasattr(c, 'x') else [c.r, c.g, c.b, c.a]}")
+                out.append("keywords " + str(getattr(mt, "m_ShaderKeywords", "")))
+                open(os.path.join(CACHE, "terrain_material.txt"), "a", encoding="utf-8").write("\n".join(out) + "\n\n")
+            except Exception as e:
+                log("terrain material probe failed:", e)
+    if not done: log("terrain: MasterTerrainData not found!")
+
+# ---------------------------------------------------------------- bundle index: which file holds which internal file (CAB), and which are map pieces
+def cab_names(env):
+    out = []
+    for name, f in getattr(env, "files", {}).items():
+        for inner in (getattr(f, "files", {}) or {}).keys():
+            out.append(inner.lower())
+    return out
+def externals(env):
+    out = set()
+    for obj_file in {id(o.assets_file): o.assets_file for o in env.objects}.values():
+        for e in getattr(obj_file, "externals", []) or []:
+            p = getattr(e, "path", "") or getattr(e, "pathName", "")
+            out.add(os.path.basename(p).lower())
+    return sorted(out)
+def map_content(env):
+    trs_root, batched = 0, False
+    for o in env.objects:
+        t = o.type.name
+        if t == "Mesh" and not batched:
+            try:
+                nm = parse(o).m_Name
+                if "_batched_mesh" in nm or nm.startswith("Combined Mesh"): batched = True
+            except Exception: pass
+        elif t == "Transform":
+            try:
+                d = parse(o)
+                if not getattr(d.m_Father, "m_PathID", 0):
+                    p = v3(d.m_LocalPosition)
+                    if abs(p[0]) + abs(p[2]) > 30 and abs(p[0]) < 2100 and abs(p[2]) < 2100: trs_root += 1
+            except Exception: pass
+    return batched or trs_root > 0
+
+def build_index(UnityPy):
+    path = os.path.join(CACHE, "bundles.json")
+    files = sorted(f for f in os.listdir(AA) if f.endswith(".bundle"))
+    sig = [f"{f}:{os.path.getsize(os.path.join(AA, f))}" for f in files]
+    try:
+        old = json.load(open(path))
+        if old.get("sig") == sig: log("bundle index: up to date"); return old
+    except Exception: pass
+    idx = {"sig": sig, "cab": {}, "deps": {}, "map": []}
+    t0 = time.time()
+    for i, fn in enumerate(files):
+        try:
+            env = UnityPy.load(os.path.join(AA, fn))
+            for c in cab_names(env): idx["cab"][c] = fn
+            idx["deps"][fn] = externals(env)
+            if map_content(env): idx["map"].append(fn)
+        except Exception as e:
+            log("  can't open", fn, e)
+        if i % 50 == 0: log(f"  indexing game files {i}/{len(files)}, {time.time() - t0:.0f} s")
+    json.dump(idx, open(path, "w"))
+    log(f"bundle index: {len(files)} files, {len(idx['map'])} with map pieces")
+    return idx
+
+# ---------------------------------------------------------------- materials and textures
+tex_files, mat_info = {}, {}
+def save_texture(tx_reader):
+    k = (getattr(tx_reader.assets_file, "name", ""), tx_reader.path_id)
+    if k in tex_files: return tex_files[k]
+    fn = None
+    try:
+        tx = parse(tx_reader)
+        img = tx.image
+        if img is not None:
+            w, h = img.size; sc = min(1.0, TEX_MAX / max(w, h))
+            if sc < 1: img = img.resize((max(1, int(w * sc)), max(1, int(h * sc))))
+            tag = hashlib.md5(repr(k).encode()).hexdigest()[:8]
+            alpha = img.mode in ("RGBA", "LA") and img.getchannel("A").getextrema()[0] < 250
+            fn = f"{safe(getattr(tx, 'm_Name', 'tex'))}_{tag}." + ("png" if alpha else "jpg")
+            dst = os.path.join(CACHE, "tex", fn)
+            if not os.path.exists(dst):
+                (img if alpha else img.convert("RGB")).save(dst, **({} if alpha else {"quality": 88}))
+    except Exception as e:
+        fn = None
+    tex_files[k] = fn
+    return fn
+def material(mp):
+    r = reader(mp)
+    if r is None: return None
+    k = (getattr(r.assets_file, "name", ""), r.path_id)
+    if k in mat_info: return mat_info[k]
+    m = None
+    try: m = parse(r)
+    except Exception: pass
+    info = {"key": f"{k[0]}:{k[1]}", "name": getattr(m, "m_Name", "?"), "color": None, "tex": None, "cutout": False, "atlas": False, "shader": ""}
+    if m is not None:
+        sh = deref(m.m_Shader)
+        info["shader"] = str(getattr(getattr(sh, "m_ParsedForm", None), "m_Name", getattr(sh, "m_Name", "")) or "")
+        props = m.m_SavedProperties
+        cols = {}
+        for n, c in pairs(props.m_Colors):
+            try: cols[n] = [float(c.r), float(c.g), float(c.b), float(c.a)]
+            except Exception: pass
+        info["color"] = cols.get("_Color") or cols.get("_BaseColor") or cols.get("_ColorB") or cols.get("_ColorA")
+        if TEXTURES:
+            for n, te in pairs(props.m_TexEnvs):
+                if n in ("_MainTex", "_BaseMap", "_Albedo", "_MainTex_Atlas"):
+                    tr = reader(te.m_Texture)
+                    if tr is not None and tr.type.name == "Texture2D":
+                        info["tex"] = save_texture(tr)
+                        if info["tex"]: break
+        s = (info["shader"] + " " + info["name"]).lower()
+        info["cutout"] = any(w in s for w in ("cutout", "foliage", "leaves", "leaf", "alphatest", "grass")) or bool(info["tex"] and info["tex"].endswith(".png"))
+        info["atlas"] = "atlas" in s
+    mat_info[k] = info
+    return info
+
+# ---------------------------------------------------------------- meshes
+mesh_cache = {}
+def mesh_data(mr):
+    k = (getattr(mr.assets_file, "name", ""), mr.path_id)
+    if k in mesh_cache: return mesh_cache[k]
+    out = None
+    try:
+        mesh = parse(mr)
+        from UnityPy.helpers.MeshHelper import MeshHandler
+        h = MeshHandler(mesh); h.process()
+        V = [tuple(map(float, v[:3])) for v in (h.m_Vertices or [])]
+        Nn = [tuple(map(float, v[:3])) for v in (getattr(h, "m_Normals", None) or [])]
+        U = [tuple(map(float, v[:2])) for v in (getattr(h, "m_UV0", None) or [])]
+        R = getattr(h, "m_UV3", None) or []
+        R = [tuple(map(float, (list(v) + [0, 0, 0, 0])[:4])) for v in R] if R and len(R) == len(V) and len(R[0]) >= 4 else []
+        out = (V, Nn if len(Nn) == len(V) else [], U if len(U) == len(V) else [], R, h.get_triangles())
+    except Exception:
+        out = None
+    mesh_cache[k] = out
+    return out
+
+# ---------------------------------------------------------------- tiles: per tile, per level, per material: vertex lists
+class Prim:
+    __slots__ = ("p", "n", "uv", "rect", "idx", "count")
+    def __init__(self): self.p, self.n, self.uv, self.rect, self.idx, self.count = array("f"), array("f"), array("f"), array("f"), array("I"), 0
+tiles = {}           # (tx, tz, level) -> {material key: Prim}
+materials_used = {}
+stats = {"objects": 0, "tris": [0, 0, 0], "skipped": 0, "bundles": 0, "errors": 0}
+
+def add_piece(level, mat, V, Nn, U, R, tri_idx, M, nmat, flip):
+    # gather vertices used by this submesh
+    used = sorted({i for t in tri_idx for i in t})
+    if not used: return None
+    P = []
+    for i in used:
+        x, y, z = V[i]
+        if M is not None:
+            x, y, z = (M[0][0] * x + M[0][1] * y + M[0][2] * z + M[0][3], M[1][0] * x + M[1][1] * y + M[1][2] * z + M[1][3], M[2][0] * x + M[2][1] * y + M[2][2] * z + M[2][3])
+        P.append((x, y, z))
+    xs = [p[0] for p in P]; ys = [p[1] for p in P]; zs = [p[2] for p in P]
+    size = max(max(xs) - min(xs), max(ys) - min(ys), max(zs) - min(zs))
+    cx, cz = (min(xs) + max(xs)) / 2, (min(zs) + max(zs)) / 2
+    if abs(cx) > 2100 or abs(cz) > 2100: return None
+    return P, used, size, cx, cz
+
+def emit(level, mat, P, used, Nn, U, R, tri_idx, nmat, cx, cz, flip):
+    tx, tz = int((cx + 2048) // TILE), int((cz + 2048) // TILE)
+    t = tiles.setdefault((tx, tz, level), {})
+    mk = mat["key"] if mat else "none"
+    materials_used[mk] = mat
+    pr = t.get(mk)
+    if pr is None: pr = t[mk] = Prim()
+    base = pr.count
+    remap = {v: k for k, v in enumerate(used)}
+    for k, i in enumerate(used):
+        pr.p.extend(P[k])
+        if Nn:
+            nx, ny, nz = Nn[i]
+            if nmat is not None:
+                nx, ny, nz = (nmat[0][0] * nx + nmat[0][1] * ny + nmat[0][2] * nz, nmat[1][0] * nx + nmat[1][1] * ny + nmat[1][2] * nz, nmat[2][0] * nx + nmat[2][1] * ny + nmat[2][2] * nz)
+            l = (nx * nx + ny * ny + nz * nz) ** 0.5 or 1
+            pr.n.extend((nx / l, ny / l, nz / l))
+        else:
+            pr.n.extend((0.0, 1.0, 0.0))
+        if U: pr.uv.extend((U[i][0], 1.0 - U[i][1]))       # glTF's texture origin is the top-left corner, Unity's the bottom-left
+        else: pr.uv.extend((0.0, 0.0))
+        pr.rect.extend(R[i] if R else (0.0, 0.0, 1.0, 1.0))
+    for a, b, c in tri_idx:
+        if flip: pr.idx.extend((base + remap[a], base + remap[c], base + remap[b]))
+        else: pr.idx.extend((base + remap[a], base + remap[b], base + remap[c]))
+    pr.count += len(used)
+    stats["tris"][level] += len(tri_idx)
+
+def process_bundle(objs):
+    tr_data, lodgroups, renderers = {}, [], []
+    for obj in objs:
+        t = obj.type.name
+        try:
+            if t == "Transform": tr_data[obj.path_id] = parse(obj)
+            elif t == "LODGroup": lodgroups.append(parse(obj))
+            elif t == "MeshRenderer": renderers.append(obj)
+        except Exception: pass
+    if not renderers: return
+    world = {}
+    def wm(pid):
+        if pid in world: return world[pid]
+        d = tr_data.get(pid)
+        if d is None: world[pid] = None; return None
+        world[pid] = None      # guards against loops
+        local = trs(v3(d.m_LocalPosition), v4(d.m_LocalRotation), v3(d.m_LocalScale))
+        par = getattr(d.m_Father, "m_PathID", 0)
+        pm = wm(par) if par else None
+        m = mul(pm, local) if pm is not None else local
+        world[pid] = m
+        return m
+    # detail levels: renderer -> set of output levels
+    rby = {o.path_id: o for o in renderers}
+    levels_of = {}
+    for g in lodgroups:
+        sets = []
+        for L in list(getattr(g, "m_LODs", []) or []):
+            ids = [getattr(getattr(r, "renderer", r), "m_PathID", 0) for r in getattr(L, "renderers", []) or []]
+            sets.append([i for i in ids if i])
+        real = []
+        for s in sets:
+            names = []
+            for pid in s:
+                try: names.append(getattr(deref(parse(rby[pid]).m_GameObject), "m_Name", "").lower())
+                except Exception: pass
+            if not any(("impostor" in n or "imposter" in n) for n in names): real.append(s)
+            else:
+                for pid in s: levels_of[pid] = set()
+        if not real: continue
+        for lvl in range(LEVELS):
+            for pid in real[min(lvl, len(real) - 1)]: levels_of.setdefault(pid, set()).add(lvl)
+        for s in real:
+            for pid in s: levels_of.setdefault(pid, set())
+    for ro in renderers:
+        try:
+            r = parse(ro)
+            if not getattr(r, "m_Enabled", True): continue
+            go = deref(r.m_GameObject)
+            if go is None or not getattr(go, "m_IsActive", True): continue
+            name = getattr(go, "m_Name", "?")
+            if SKIP_NAME.search(name): stats["skipped"] += 1; continue
+            in_lod = ro.path_id in levels_of
+            lv = levels_of.get(ro.path_id, {0, 1, 2})
+            if not lv: continue
+            mf = trp = None
+            for c in comps(go):
+                if c.type.name == "MeshFilter" and mf is None: mf = parse(c)
+                elif c.type.name == "Transform" and trp is None: trp = c.path_id
+            if mf is None: continue
+            mr = reader(mf.m_Mesh)
+            if mr is None: continue
+            md = mesh_data(mr)
+            if not md: continue
+            V, Nn, U, R, subs = md
+            sbi = getattr(r, "m_StaticBatchInfo", None)
+            first = int(getattr(sbi, "firstSubMesh", 0) or 0) if sbi is not None else 0
+            count = int(getattr(sbi, "subMeshCount", 0) or 0) if sbi is not None else 0
+            batched = count > 0
+            use = list(range(first, first + count)) if batched else list(range(len(subs)))
+            M = None if batched else wm(trp)
+            nmat, det = (None, 1) if M is None else normal_matrix(M)
+            if M is not None and nmat is None: continue
+            mats = list(r.m_Materials or [])
+            for si, smi in enumerate(use):
+                if smi >= len(subs): continue
+                tri = [tuple(t) for t in subs[smi]]
+                got = add_piece(0, None, V, Nn, U, R, tri, M, nmat, det < 0)
+                if not got: continue
+                P, used, size, cx, cz = got
+                mat = material(mats[min(si, len(mats) - 1)]) if mats else None
+                for level in sorted(lv):
+                    if not in_lod and size < MIN_SIZE[level]: continue
+                    emit(level, mat, P, used, Nn, U, R, tri, nmat, cx, cz, det < 0)
+            stats["objects"] += 1
+        except Exception as e:
+            if stats["errors"] < 15: log("   piece failed:", repr(e)[:200])
+            stats["errors"] += 1
+
+# ---------------------------------------------------------------- glTF binary writer
+def srgb_to_linear(c): return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+def write_glb(path, prims):
+    bin_ = bytearray(); views = []; accessors = []; gmats = []; textures = []; images = []; img_index = {}; prim_json = []
+    def view(data, target=None):
+        while len(bin_) % 4: bin_.append(0)
+        off = len(bin_); bin_.extend(data)
+        v = {"buffer": 0, "byteOffset": off, "byteLength": len(data)}
+        if target: v["target"] = target
+        views.append(v); return len(views) - 1
+    def acc(arr, comp, typ, count, target, minmax=None):
+        a = {"bufferView": view(arr.tobytes(), target), "componentType": comp, "count": count, "type": typ}
+        if minmax: a["min"], a["max"] = minmax
+        accessors.append(a); return len(accessors) - 1
+    for mk, (mat, pr) in prims.items():
+        if pr.count == 0 or not pr.idx: continue
+        xs = pr.p[0::3]; ys = pr.p[1::3]; zs = pr.p[2::3]
+        attrs = {"POSITION": acc(pr.p, 5126, "VEC3", pr.count, 34962, ([min(xs), min(ys), min(zs)], [max(xs), max(ys), max(zs)])),
+                 "NORMAL": acc(pr.n, 5126, "VEC3", pr.count, 34962),
+                 "TEXCOORD_0": acc(pr.uv, 5126, "VEC2", pr.count, 34962)}
+        if mat and mat.get("atlas"): attrs["_RECT"] = acc(pr.rect, 5126, "VEC4", pr.count, 34962)
+        ind = acc(pr.idx, 5125, "SCALAR", len(pr.idx), 34963)
+        col = (mat or {}).get("color") or [0.6, 0.6, 0.58, 1]
+        gm = {"name": (mat or {}).get("name", "none"), "pbrMetallicRoughness": {"baseColorFactor": [srgb_to_linear(c) for c in col[:3]] + [1.0], "metallicFactor": 0, "roughnessFactor": 1}}
+        if mat and mat.get("tex"):
+            if mat["tex"] not in img_index:
+                images.append({"uri": "../tex/" + mat["tex"]}); textures.append({"source": len(images) - 1}); img_index[mat["tex"]] = len(textures) - 1
+            gm["pbrMetallicRoughness"]["baseColorTexture"] = {"index": img_index[mat["tex"]]}
+        if mat and mat.get("cutout"): gm["alphaMode"] = "MASK"; gm["alphaCutoff"] = 0.5; gm["doubleSided"] = True
+        if mat and mat.get("atlas"): gm["extras"] = {"atlas": True}
+        gmats.append(gm)
+        prim_json.append({"attributes": attrs, "indices": ind, "material": len(gmats) - 1})
+    if not prim_json: return 0
+    doc = {"asset": {"version": "2.0", "generator": "WorldForge build_cache"}, "scene": 0, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0}],
+           "meshes": [{"primitives": prim_json}], "materials": gmats, "accessors": accessors, "bufferViews": views,
+           "buffers": [{"byteLength": len(bin_)}]}
+    if images: doc["images"] = images; doc["textures"] = textures
+    js = json.dumps(doc, separators=(",", ":")).encode()
+    js += b" " * ((4 - len(js) % 4) % 4)
+    while len(bin_) % 4: bin_.append(0)
+    with open(path, "wb") as f:
+        f.write(struct.pack("<4sII", b"glTF", 2, 12 + 8 + len(js) + 8 + len(bin_)))
+        f.write(struct.pack("<I4s", len(js), b"JSON")); f.write(js)
+        f.write(struct.pack("<I4s", len(bin_), b"BIN\0")); f.write(bin_)
+    return 12 + 16 + len(js) + len(bin_)
+
+# ---------------------------------------------------------------- main
+def unload(env, before_files, before_cabs):
+    for k in list(getattr(env, "files", {}).keys()):
+        if k not in before_files: env.files.pop(k, None)
+    cabs = getattr(env, "cabs", None)
+    if isinstance(cabs, dict):
+        for k in list(cabs.keys()):
+            if k not in before_cabs: cabs.pop(k, None)
+
+def main():
+    import UnityPy
+    os.makedirs(os.path.join(CACHE, "world"), exist_ok=True); os.makedirs(os.path.join(CACHE, "tex"), exist_ok=True)
+    log("WorldForge cache builder | UnityPy", getattr(UnityPy, "__version__", "?"), "| game:", os.path.abspath(GAME), "| textures:", TEXTURES)
+    if not os.path.isdir(AA):
+        log("Can't find the game's map files at", AA, "- pass the game folder: py build_cache.py \"C:\\path\\to\\A Township Tale\""); save_log(); return
+    t0 = time.time()
+    try: open(os.path.join(CACHE, "terrain_material.txt"), "w").close()
+    except Exception: pass
+    export_terrain(UnityPy)
+    idx = build_index(UnityPy)
+    env = UnityPy.Environment()
+    loaded_shared = set()
+    for i, fn in enumerate(idx["map"]):
+        try:
+            if TEXTURES:     # shared files this piece needs (materials, textures) stay loaded for the next pieces
+                for cab in idx["deps"].get(fn, []):
+                    dep = idx["cab"].get(cab)
+                    if dep and dep != fn and dep not in loaded_shared:
+                        env.load_file(os.path.join(AA, dep)); loaded_shared.add(dep)
+            bf, bc = set(getattr(env, "files", {}).keys()), set((getattr(env, "cabs", None) or {}).keys())
+            env.load_file(os.path.join(AA, fn))
+            new = [f for k, f in env.files.items() if k not in bf]
+            objs = []
+            for f in new:
+                for inner in (getattr(f, "files", {}) or {}).values():
+                    objs.extend(getattr(inner, "objects", {}).values() if isinstance(getattr(inner, "objects", None), dict) else [])
+            if not objs: objs = [o for o in env.objects if getattr(o.assets_file, "name", "").lower() in {c.lower() for c in cab_names_for(env, new)}]
+            mesh_cache.clear()
+            process_bundle(objs)
+            stats["bundles"] += 1
+            unload(env, bf, bc)
+        except Exception as e:
+            log("  map file", fn, "failed:", repr(e)[:200])
+        if i % 20 == 0:
+            log(f"  map pieces {i}/{len(idx['map'])}: {stats['objects']} objects, triangles per level {stats['tris']}, {len(tex_files)} textures, {time.time() - t0:.0f} s")
+    # write tiles
+    index = {"tile": TILE, "origin": -2048, "levels": LEVELS, "tiles": []}
+    bykey = {}
+    for (tx, tz, lvl), prims in tiles.items():
+        fn = f"t_{tx}_{tz}_l{lvl}.glb"
+        size = write_glb(os.path.join(CACHE, "world", fn), {mk: (materials_used.get(mk), pr) for mk, pr in prims.items()})
+        if not size: continue
+        e = bykey.setdefault((tx, tz), {"x": tx, "z": tz, "levels": [None] * LEVELS})
+        e["levels"][lvl] = {"file": fn, "tris": sum(len(p.idx) // 3 for p in prims.values()), "bytes": size}
+    index["tiles"] = sorted(bykey.values(), key=lambda e: (e["z"], e["x"]))
+    json.dump(index, open(os.path.join(CACHE, "world", "index.json"), "w"), separators=(",", ":"))
+    log(f"Done in {time.time() - t0:.0f} s: {len(index['tiles'])} tiles, {stats}")
+    save_log()
+
+def cab_names_for(env, files):
+    out = []
+    for f in files:
+        for inner in (getattr(f, "files", {}) or {}).keys(): out.append(inner)
+    return out
+
+if __name__ == "__main__":
+    try: main()
+    except Exception:
+        log(traceback.format_exc()); save_log(); raise

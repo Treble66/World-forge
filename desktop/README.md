@@ -1,0 +1,43 @@
+# WorldForge Desktop
+
+The full-detail version of the WorldForge editor. It reads **your own copy of A Township Tale**, so nothing from the game is downloaded or shared.
+
+- The ground at the game's own resolution (1 m), getting coarser with distance so it stays fast.
+- The world's buildings, trees, rocks and cliffs with their real textures, switching between three detail levels as you move closer.
+- A 3D preview of anything before you place it.
+- Maps save straight into the `maps` folder.
+
+If you can't get this running, the web version at https://treble66.github.io/world-forge/ does the same editing with a lighter view of the world.
+
+## Windows
+
+1. Install Python 3 from https://www.python.org/downloads/ (tick **Add python.exe to PATH**).
+2. Put this `desktop` folder next to your game folder, so that `A Township Tale` and `desktop` sit side by side. (Or pass the game folder: `py build_cache.py "D:\Games\A Township Tale"`.)
+3. Double-click **WorldForge.bat**.
+   The first time, it installs UnityPy and reads your game files into `cache\`. That takes a while and uses a few GB of memory. After that it starts straight away.
+4. Your browser opens the editor. Keep the black window open while you work; close it to stop WorldForge.
+
+## Linux / SteamOS
+
+```
+./worldforge.sh "/path/to/A Township Tale"
+```
+
+## After a game update
+
+Delete the `cache` folder (or run `py build_cache.py` again).
+
+## Options
+
+- `py build_cache.py --no-textures`: much quicker and lighter; scenery gets flat colours.
+- `py serve.py --port 9000 --no-browser`
+
+## What's in the cache
+
+- `terrain.bin`: the overworld ground, 4097 × 4097 heights, 1 m apart.
+- `world/t_X_Z_lK.glb`: scenery for each 128 m tile at detail level K (0 = full, 1 = medium, 2 = far), standard glTF files.
+- `tex/`: the textures they use.
+- `terrain_material.txt`: what the ground's paint system (MegaSplat) uses; this is for the paint brush that's coming next.
+- `log.txt`: what happened; send it along if something looks wrong.
+
+WorldForge only listens on your own computer (127.0.0.1). Fan-made, not affiliated with Alta.

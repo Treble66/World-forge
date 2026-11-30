@@ -1,0 +1,96 @@
+"""WorldForge Desktop launcher: serves the editor and your local cache on http://127.0.0.1:8777 and opens your browser.
+Only listens on this computer. Map files you save go into the maps folder here.
+    py serve.py            (or double-click WorldForge.bat / run ./worldforge.sh)
+    py serve.py --port 9000 --no-browser
+"""
+import json, os, re, sys, threading, time, webbrowser
+from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
+from urllib.parse import unquote, urlparse
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+APP, CACHE, MAPS = (os.path.join(HERE, d) for d in ("app", "cache", "maps"))
+PORT = int(sys.argv[sys.argv.index("--port") + 1]) if "--port" in sys.argv else 8777
+os.makedirs(MAPS, exist_ok=True)
+TYPES = {".glb": "model/gltf-binary", ".bin": "application/octet-stream", ".json": "application/json", ".js": "text/javascript",
+         ".txt": "text/plain; charset=utf-8", ".html": "text/html; charset=utf-8", ".jpg": "image/jpeg", ".png": "image/png"}
+
+def safe_name(n):
+    n = os.path.basename(unquote(n))
+    n = re.sub(r"[^A-Za-z0-9._ -]+", "_", n).strip(" .") or "map"
+    if not n.endswith(".wfmap.json"): n += ".wfmap.json"
+    return n
+
+class Handler(SimpleHTTPRequestHandler):
+    def log_message(self, fmt, *a): pass
+    def send_json(self, code, obj):
+        b = json.dumps(obj).encode()
+        self.send_response(code); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+    def send_file(self, path):
+        if not os.path.isfile(path): return self.send_json(404, {"error": "not found"})
+        ext = os.path.splitext(path)[1].lower()
+        size = os.path.getsize(path)
+        self.send_response(200)
+        self.send_header("Content-Type", TYPES.get(ext, "application/octet-stream"))
+        self.send_header("Content-Length", str(size))
+        self.send_header("Cache-Control", "no-cache" if ext in (".html", ".json") else "max-age=3600")
+        self.end_headers()
+        with open(path, "rb") as f:
+            while True:
+                chunk = f.read(1 << 20)
+                if not chunk: break
+                self.wfile.write(chunk)
+    def resolve(self, root, rel):
+        p = os.path.normpath(os.path.join(root, rel.lstrip("/")))
+        return p if p.startswith(root) else None
+    def do_GET(self):
+        path = unquote(urlparse(self.path).path)
+        if path == "/api/maps":
+            out = []
+            for f in sorted(os.listdir(MAPS)):
+                if f.endswith(".wfmap.json"):
+                    out.append({"name": f, "modified": os.path.getmtime(os.path.join(MAPS, f))})
+            return self.send_json(200, sorted(out, key=lambda m: -m["modified"]))
+        if path.startswith("/api/maps/"):
+            return self.send_file(os.path.join(MAPS, safe_name(path[len("/api/maps/"):])))
+        if path.startswith("/cache/"):
+            p = self.resolve(CACHE, path[len("/cache/"):])
+            return self.send_file(p) if p else self.send_json(403, {"error": "no"})
+        if path in ("", "/"): path = "/index.html"
+        p = self.resolve(APP, path)
+        return self.send_file(p) if p else self.send_json(403, {"error": "no"})
+    def do_POST(self):
+        path = unquote(urlparse(self.path).path)
+        if not path.startswith("/api/maps/"): return self.send_json(404, {"error": "not found"})
+        n = int(self.headers.get("Content-Length") or 0)
+        if n > 200_000_000: return self.send_json(413, {"error": "map file too large"})
+        body = self.rfile.read(n)
+        try:
+            m = json.loads(body)
+            if m.get("format") != "worldforge-map": raise ValueError("not a WorldForge map")
+        except Exception as e:
+            return self.send_json(400, {"error": str(e)})
+        name = safe_name(path[len("/api/maps/"):])
+        dst = os.path.join(MAPS, name)
+        with open(dst + ".tmp", "wb") as f: f.write(body)
+        os.replace(dst + ".tmp", dst)
+        return self.send_json(200, {"ok": True, "name": name, "path": dst})
+
+def main():
+    if not os.path.exists(os.path.join(CACHE, "terrain.bin")):
+        print("There's no cache yet. Run:  py build_cache.py   (it reads your game files; WorldForge.bat runs it for you)")
+    try:
+        srv = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+    except OSError:
+        print(f"Port {PORT} is busy - WorldForge may already be running. Opening it in your browser.")
+        webbrowser.open(f"http://127.0.0.1:{PORT}/"); return
+    url = f"http://127.0.0.1:{PORT}/"
+    print("WorldForge Desktop is running at", url)
+    print("Saved maps go in", MAPS)
+    print("Close this window to stop it.")
+    if "--no-browser" not in sys.argv:
+        threading.Timer(0.6, lambda: webbrowser.open(url)).start()
+    try: srv.serve_forever()
+    except KeyboardInterrupt: pass
+
+if __name__ == "__main__":
+    main()
