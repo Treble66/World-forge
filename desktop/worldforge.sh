@@ -1,11 +1,47 @@
 #!/usr/bin/env bash
-# WorldForge Desktop (Linux / SteamOS). Usage: ./worldforge.sh ["/path/to/A Township Tale"]
-cd "$(dirname "$0")"
+# WorldForge Desktop (Linux / SteamOS)
+#   ./worldforge.sh                                  finds the game in the usual Steam places
+#   ./worldforge.sh "/path/to/A Township Tale"       or tell it where the game is
+cd "$(dirname "$0")" || exit 1
 PY=$(command -v python3 || command -v python)
 [ -z "$PY" ] && { echo "Python 3 is needed."; exit 1; }
-if [ ! -f cache/terrain.bin ]; then
-  echo "First run: reading your game files into the cache. This takes a while."
-  "$PY" -c "import UnityPy" 2>/dev/null || "$PY" -m pip install --user UnityPy
-  "$PY" build_cache.py "$@"
+
+# where's the game? (the folder that contains "A Township Tale_Data")
+GAME="$1"
+if [ -z "$GAME" ]; then
+  for d in "../A Township Tale" \
+           "$HOME/.steam/steam/steamapps/common/A Township Tale" \
+           "$HOME/.local/share/Steam/steamapps/common/A Township Tale" \
+           "$HOME/.var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/common/A Township Tale" \
+           /run/media/*/steamapps/common/"A Township Tale" /run/media/*/*/steamapps/common/"A Township Tale" \
+           "$HOME/Downloads/att pc to questt/A Township Tale" "$HOME/Downloads/A Township Tale" "$HOME/A Township Tale"; do
+    if [ -d "$d/A Township Tale_Data" ]; then GAME="$d"; break; fi
+  done
 fi
+
+if [ ! -f cache/terrain.bin ]; then
+  if [ -z "$GAME" ] || [ ! -d "$GAME/A Township Tale_Data" ]; then
+    echo "I couldn't find A Township Tale. Run it again with the game folder, e.g.:"
+    echo "  ./worldforge.sh \"/home/deck/Games/A Township Tale\""
+    echo "(the folder that has \"A Township Tale_Data\" inside it)"
+    exit 1
+  fi
+  echo "Game: $GAME"
+  # UnityPy goes into a private Python environment here, so the system Python is left alone (SteamOS doesn't allow installs into it)
+  if ! "$PY" -c "import UnityPy" 2>/dev/null; then
+    if [ ! -x .venv/bin/python ]; then
+      echo "Setting up Python packages (one time)..."
+      "$PY" -m venv .venv || { echo "Couldn't create a Python environment (python -m venv)."; exit 1; }
+    fi
+    PY="$(pwd)/.venv/bin/python"
+    "$PY" -c "import UnityPy" 2>/dev/null || "$PY" -m pip install --upgrade pip UnityPy || { echo "Installing UnityPy failed (see above)."; exit 1; }
+  fi
+  echo "First run: reading your game files into the cache. This takes a while."
+  "$PY" build_cache.py "$GAME"
+  if [ ! -f cache/terrain.bin ]; then
+    echo; echo "The cache wasn't built. The end of cache/log.txt:"; tail -n 25 cache/log.txt 2>/dev/null
+    exit 1
+  fi
+fi
+[ -x .venv/bin/python ] && PY="$(pwd)/.venv/bin/python"
 exec "$PY" serve.py

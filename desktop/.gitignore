@@ -1,3 +1,4 @@
 cache/
 maps/
 __pycache__/
+.venv/

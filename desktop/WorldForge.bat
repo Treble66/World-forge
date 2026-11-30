@@ -1,11 +1,18 @@
 @echo off
 title WorldForge Desktop
 cd /d "%~dp0"
-where py >nul 2>nul || (echo Python isn't installed. Get it from https://www.python.org/downloads/ and tick "Add to PATH". & pause & exit /b 1)
+where py >nul 2>nul || (echo Python isn't installed. Get it from https://www.python.org/downloads/ and tick "Add python.exe to PATH". & pause & exit /b 1)
 if not exist cache\terrain.bin (
-  echo First run: reading your game files into the cache. This takes a while.
   py -c "import UnityPy" 2>nul || py -m pip install UnityPy
+  echo First run: reading your game files into the cache. This takes a while.
   py build_cache.py %*
+)
+if not exist cache\terrain.bin (
+  echo.
+  echo The cache wasn't built. If the game isn't next to this folder, drag the "A Township Tale" folder onto WorldForge.bat.
+  echo The details are in cache\log.txt
+  pause
+  exit /b 1
 )
 py serve.py
 pause

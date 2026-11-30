@@ -460,7 +460,9 @@ def main():
     os.makedirs(os.path.join(CACHE, "world"), exist_ok=True); os.makedirs(os.path.join(CACHE, "tex"), exist_ok=True)
     log("WorldForge cache builder | UnityPy", getattr(UnityPy, "__version__", "?"), "| game:", os.path.abspath(GAME), "| textures:", TEXTURES)
     if not os.path.isdir(AA):
-        log("Can't find the game's map files at", AA, "- pass the game folder: py build_cache.py \"C:\\path\\to\\A Township Tale\""); save_log(); return
+        log("Can't find the game's map files at", AA)
+        log("Pass the game folder (the one with \"A Township Tale_Data\" in it), e.g.  py build_cache.py \"C:\\Games\\A Township Tale\"")
+        save_log(); sys.exit(1)
     t0 = time.time()
     try: open(os.path.join(CACHE, "terrain_material.txt"), "w").close()
     except Exception: pass
