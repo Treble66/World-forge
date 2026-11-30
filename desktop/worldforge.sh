@@ -48,4 +48,8 @@ if [ ! -f cache/prefabs/index.json ] && [ -n "$GAME" ]; then
   echo "Adding full-detail models of the placeable things to the cache (one time)..."
   "$PY" build_cache.py --prefabs-only "$GAME"
 fi
+if [ ! -f cache/ground/index.json ] && [ -n "$GAME" ]; then
+  echo "Adding the ground's paint layers to the cache (one time)..."
+  "$PY" build_cache.py --ground-only "$GAME"
+fi
 exec "$PY" serve.py

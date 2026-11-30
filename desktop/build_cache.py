@@ -11,7 +11,8 @@ Needs:  py -m pip install UnityPy
 
 Writes
   cache\\terrain.bin              the overworld ground, 4097 x 4097 heights 1 m apart ("ATTH")
-  cache\\terrain_material.txt     what the ground's MegaSplat material uses (for the paint brush, later)
+  cache\\terrain_material.txt     what the ground's MegaSplat material uses
+  cache\\ground\\                   the ground's paint layers and real colours, for the paint brush  (only this: --ground-only)
   cache\\world\\index.json        scenery tiles (128 m) and their detail levels
   cache\\world\\t_X_Z_lK.glb       scenery for one tile at detail level K (0 = full, 1 = medium, 2 = far)
   cache\\prefabs\\*.glb           every placeable thing at full detail (for the lists, previews and placed objects)
@@ -120,6 +121,129 @@ def decompose(M):
         S = (1 + r[2][2] - r[0][0] - r[1][1]) ** 0.5 * 2; w = (r[1][0] - r[0][1]) / S; x = (r[0][2] + r[2][0]) / S; y = (r[1][2] + r[2][1]) / S; z = S / 4
     return [M[0][3], M[1][3], M[2][3]], [x, y, z, w], sc
 def base_name(n): return re.sub(r"\s*\(\d+\)$", "", re.sub(r"\(Clone\)", "", n or "")).strip() or "?"
+
+# ---------------------------------------------------------------- ground paint (what the terrain is painted with), for the paint brush
+# Writes cache/ground/: index.json (the paint layers with their colours and pictures), colors.png (the ground's real colours,
+# 1024 x 1024, row 0 = the south edge z -2048), and the raw textures the terrain material uses, so we can see what it is.
+def export_ground(UnityPy):
+    try: from PIL import Image
+    except Exception as e: log("ground: Pillow missing, skipped:", e); return
+    gdir = os.path.join(CACHE, "ground"); os.makedirs(gdir, exist_ok=True)
+    files = [os.path.join(DATA, f) for f in ("level4", "level4.resS", "sharedassets4.assets", "sharedassets4.assets.resS") if os.path.exists(os.path.join(DATA, f))]
+    env = UnityPy.load(*files)
+    info = {"source": None, "layers": [], "colors": None, "textures": [], "alphamaps": [], "control": None}
+    def mean_col(img):
+        sm = img.convert("RGB").resize((16, 16)); px = list(sm.getdata())
+        return [round(sum(p[i] for p in px) / len(px) / 255, 4) for i in range(3)]
+    def tex_image(tx):
+        try: return tx.image
+        except Exception as e: log("ground: couldn't decode", getattr(tx, "m_Name", "?"), e); return None
+    def array_slices(tx):
+        imgs = None
+        for attr in ("images",):
+            try: imgs = list(getattr(tx, attr)); break
+            except Exception: pass
+        if imgs is None:
+            try:
+                from UnityPy.export import Texture2DConverter as TC
+                data = bytes(tx.image_data); d = int(tx.m_Depth); step = len(data) // max(1, d)
+                imgs = []
+                for k in range(d):
+                    part = data[k * step:(k + 1) * step]
+                    try: imgs.append(TC.parse_image_data(part, tx.m_Width, tx.m_Height, tx.m_Format, tx.object_reader.version, tx.object_reader.platform, 0))
+                    except TypeError: imgs.append(TC.parse_image_data(part, tx.m_Width, tx.m_Height, tx.m_Format, tx.object_reader.version, tx.object_reader.platform))
+            except Exception as e:
+                log("ground: couldn't split the texture array", getattr(tx, "m_Name", "?"), e); return []
+        return imgs
+    alpha_imgs, alpha_layers = [], []
+    mat_textures = {}
+    for obj in env.objects:
+        tn = obj.type.name
+        if tn == "TerrainData":
+            try:
+                td = parse(obj)
+                if getattr(td, "m_Name", "") != "MasterTerrainData": continue
+                sd = getattr(td, "m_SplatDatabase", None)
+                for k, p in enumerate(getattr(sd, "m_AlphaTextures", None) or []):
+                    tx = deref(p); img = tex_image(tx) if tx is not None else None
+                    if img is None: continue
+                    fn = f"alpha_{k}.png"; img.save(os.path.join(gdir, fn)); alpha_imgs.append(img); info["alphamaps"].append({"file": fn, "size": list(img.size)})
+                lay = []
+                for p in getattr(td, "m_TerrainLayers", None) or getattr(sd, "m_TerrainLayers", None) or []:
+                    tl = deref(p)
+                    if tl is None: lay.append(None); continue
+                    lay.append((getattr(tl, "m_Name", "layer"), deref(getattr(tl, "m_DiffuseTexture", None))))
+                if not lay:
+                    for sp in getattr(sd, "m_Splats", None) or []:
+                        lay.append((None, deref(getattr(sp, "texture", None) or getattr(sp, "m_Texture", None))))
+                for k, l in enumerate(lay):
+                    if l is None: alpha_layers.append(None); continue
+                    name, dtx = l; img = tex_image(dtx) if dtx is not None else None
+                    entry = {"index": k, "name": name or getattr(dtx, "m_Name", f"Layer {k}"), "color": mean_col(img) if img else [0.5, 0.5, 0.5]}
+                    if img: t = img.convert("RGB"); t.thumbnail((128, 128)); fn = f"layer_a{k}.png"; t.save(os.path.join(gdir, fn)); entry["file"] = fn
+                    alpha_layers.append(entry)
+                log("ground: terrain alphamaps", len(alpha_imgs), "layers", len(alpha_layers))
+            except Exception as e:
+                log("ground: terrain data read failed:", e)
+        elif tn == "Terrain":
+            try:
+                t = parse(obj); mt = deref(t.m_MaterialTemplate)
+                if mt is None: continue
+                for prop, te in pairs(mt.m_SavedProperties.m_TexEnvs):
+                    r = reader(te.m_Texture)
+                    if r is None: continue
+                    tx = parse(r); kind = r.type.name
+                    entry = {"prop": prop, "name": getattr(tx, "m_Name", ""), "kind": kind, "w": getattr(tx, "m_Width", 0), "h": getattr(tx, "m_Height", 0), "depth": getattr(tx, "m_Depth", 1)}
+                    if kind == "Texture2D":
+                        img = tex_image(tx)
+                        if img is not None:
+                            fn = "tex_" + safe(prop) + ".png"; img.save(os.path.join(gdir, fn)); entry["file"] = fn; mat_textures[prop] = (img, entry)
+                    elif kind == "Texture2DArray":
+                        sl = array_slices(tx); entry["slices"] = []
+                        for k, img in enumerate(sl):
+                            fn = f"slice_{safe(prop)}_{k}.png"; tt = img.convert("RGB"); tt.thumbnail((128, 128)); tt.save(os.path.join(gdir, fn))
+                            entry["slices"].append({"file": fn, "color": mean_col(img)})
+                        mat_textures[prop] = (sl, entry)
+                    info["textures"].append(entry)
+                    log("ground: material texture", prop, kind, entry["name"], f'{entry["w"]}x{entry["h"]}x{entry["depth"]}', "slices" if kind == "Texture2DArray" else "", len(entry.get("slices", [])))
+            except Exception as e:
+                log("ground: terrain material read failed:", e)
+    S = 1024
+    def finish(img, source):
+        img.transpose(Image.FLIP_TOP_BOTTOM).save(os.path.join(gdir, "colors.png")); info["colors"] = "colors.png"; info["source"] = source
+    # 1) MegaSplat: a control texture (R = layer number, G = second layer, B = blend) into an array of layer pictures
+    arrays = [(p, v) for p, v in mat_textures.items() if v[1]["kind"] == "Texture2DArray" and v[1].get("slices")]
+    diffuse = next((v for p, v in arrays if re.search(r"diff|albedo|main|tex", p, re.I)), arrays[0][1] if arrays else None)
+    control = next(((p, v) for p, v in mat_textures.items() if v[1]["kind"] == "Texture2D" and re.search(r"control|splat|index", p + " " + v[1]["name"], re.I) and v[1]["w"] >= 256), None)
+    if diffuse and diffuse[1].get("slices"):
+        info["layers"] = [{"index": k, "name": f"Layer {k}", "color": s_["color"], "file": s_["file"]} for k, s_ in enumerate(diffuse[1]["slices"])]
+    if control and info["layers"]:
+        cimg = control[1][0].convert("RGBA").resize((S, S), Image.NEAREST)
+        cols = [l["color"] for l in info["layers"]]; n = len(cols)
+        out = Image.new("RGB", (S, S)); px = []
+        for (r, g, b, a) in cimg.getdata():
+            i1, i2, w = min(n - 1, r), min(n - 1, g), b / 255
+            c1, c2 = cols[i1], cols[i2]
+            px.append(tuple(int(255 * (c1[q] * (1 - w) + c2[q] * w)) for q in range(3)))
+        out.putdata(px); finish(out, "megasplat"); info["control"] = control[0]
+        log("ground: ground colours from the MegaSplat control texture", control[0], "with", n, "layers")
+    # 2) Unity terrain layers: weights in the alphamaps (4 layers per picture)
+    elif alpha_imgs and any(alpha_layers):
+        info["layers"] = [l for l in alpha_layers if l]
+        acc = [[0.0, 0.0, 0.0] for _ in range(S * S)]
+        for k, img in enumerate(alpha_imgs):
+            bands = img.convert("RGBA").resize((S, S), Image.BILINEAR).split()
+            for c in range(4):
+                li = k * 4 + c
+                if li >= len(alpha_layers) or not alpha_layers[li]: continue
+                col = alpha_layers[li]["color"]
+                for idx, w in enumerate(bands[c].getdata()):
+                    if w: a_ = acc[idx]; f = w / 255; a_[0] += col[0] * f; a_[1] += col[1] * f; a_[2] += col[2] * f
+        out = Image.new("RGB", (S, S)); out.putdata([tuple(int(min(1, v) * 255) for v in a_) for a_ in acc]); finish(out, "alphamap")
+        log("ground: ground colours from", len(alpha_imgs), "alphamaps and", len(info["layers"]), "layers")
+    else:
+        log("ground: couldn't work out how the ground is painted; the paint brush will use plain colours. See ground/index.json and send it along.")
+    json.dump(info, open(os.path.join(gdir, "index.json"), "w"), indent=1)
 
 # ---------------------------------------------------------------- terrain
 def export_terrain(UnityPy):
@@ -710,7 +834,7 @@ def export_prefabs(UnityPy):
 def main():
     import UnityPy
     os.makedirs(os.path.join(CACHE, "world"), exist_ok=True); os.makedirs(os.path.join(CACHE, "tex"), exist_ok=True)
-    if "--prefabs-only" not in FLAGS:
+    if "--prefabs-only" not in FLAGS and "--ground-only" not in FLAGS:
         import shutil; shutil.rmtree(os.path.join(CACHE, "scenery"), ignore_errors=True)
     os.makedirs(os.path.join(CACHE, "scenery", "types"), exist_ok=True)
     log("WorldForge cache builder | UnityPy", getattr(UnityPy, "__version__", "?"), "| game:", os.path.abspath(GAME), "| textures:", TEXTURES)
@@ -721,9 +845,13 @@ def main():
     t0 = time.time()
     if "--prefabs-only" in FLAGS:
         export_prefabs(UnityPy); save_log(); return
+    if "--ground-only" in FLAGS:
+        export_ground(UnityPy); save_log(); return
     try: open(os.path.join(CACHE, "terrain_material.txt"), "w").close()
     except Exception: pass
     export_terrain(UnityPy)
+    try: export_ground(UnityPy)
+    except Exception as e: log("ground: failed:", e)
     idx = build_index(UnityPy)
     env = UnityPy.Environment()
     loaded_shared = set()

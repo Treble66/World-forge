@@ -5,6 +5,7 @@ The full-detail version of the WorldForge editor. It reads **your own copy of A 
 - The ground at the game's own resolution (1 m), getting coarser with distance so it stays fast.
 - The world's buildings, trees, rocks and cliffs with their real textures, switching between three detail levels as you move closer.
 - A 3D preview of anything before you place it.
+- **Paint** the ground with the game's own ground layers (grass, dirt, rock and so on, read from your copy of the game), and see the ground in its real colours.
 - Maps save straight into the `maps` folder.
 - **Dungeons** (the "Dungeons…" button, or open `/dungeon.html`): build shrine dungeons under the map. Draw rooms on a grid, stamp ready-made theme rooms for each shrine, open doorways, place game pieces and guardians, link floors with stairs, and see it in 3D from inside. Walls, floors and corners are the game's own ruins objects (the ruins floor slab, sliding wall block and crystal pillar), which the server spawns as they are so everyone sees them; or, if you pick them instead, copies of the world's map pieces stretched to fit (those need the client mod). Each dungeon sits 120 m below its shrine and is saved into the map file's `dungeons` section.
 
@@ -40,7 +41,8 @@ Delete the `cache` folder (or run `py build_cache.py` again).
 - `scenery/index.json` + `scenery/types/*.glb`: every piece of the world (name, position, rotation, size) and each kind of piece once at full detail, for removing, moving and copying them.
 - `prefabs/*.glb`: every placeable thing at full detail, used for the list pictures, the preview and placed objects.
 - `tex/`: the textures they use.
-- `terrain_material.txt`: what the ground's paint system (MegaSplat) uses; this is for the paint brush that's coming next.
+- `terrain_material.txt`: what the ground's paint system (MegaSplat) uses.
+- `ground/`: the ground's paint layers (`index.json`, a picture of each layer), `colors.png` (the ground's real colours, 1024 × 1024, first row = the south edge) and the raw textures the ground material uses. Older caches get this added once when you start WorldForge (or run `build_cache.py --ground-only`).
 - `log.txt`: what happened; send it along if something looks wrong.
 
 WorldForge only listens on your own computer (127.0.0.1). Fan-made, not affiliated with Alta.
@@ -57,3 +59,7 @@ Each entry in `dungeons` keeps what the dungeon maker needs to reopen it (`floor
 - `shrine`: the surface spot, the teleporter prefab to put there, and the key item for tier II and III.
 
 The guardian models in `app/guardians` are by guillaume.biju-duval (Sketchfab), CC-BY-4.0, restyled for the game. See `app/guardians/CREDITS.txt`.
+
+## Ground paint in the map file
+
+`terrain.paint` holds `layers` (the ground layers: `id`, `name`, `index` in the game's own list, `color`), `source` (`megasplat`, `alphamap` or `generic` when the cache had no layers) and `strokes` [{`layer`, `r`, `s`, `pts`}]. The grid is 2 m. Each dab with falloff f = (1 - (d/r)²)² adds a = s·f: a point already showing that layer gains a, any other layer loses a and is replaced once it drops below zero, and `clear` only takes away.

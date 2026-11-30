@@ -18,5 +18,9 @@ if not exist cache\prefabs\index.json (
   echo Adding full-detail models of the placeable things to the cache ^(one time^)...
   py build_cache.py --prefabs-only %*
 )
+if not exist cache\ground\index.json (
+  echo Adding the ground's paint layers to the cache ^(one time^)...
+  py build_cache.py --ground-only %*
+)
 py serve.py
 pause
