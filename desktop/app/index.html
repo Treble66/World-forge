@@ -159,6 +159,7 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
       <button data-kind="spawner" aria-pressed="true">Spawners</button>
       <button data-kind="creature" aria-pressed="false">Creatures</button>
       <button data-kind="all" aria-pressed="false">Everything</button>
+      <button data-kind="scenery" aria-pressed="false" hidden>Map pieces</button>
     </div>
     <input type="search" id="prefabSearch" placeholder="Search 1,334 things">
     <div class="rowlist" id="prefabList"></div>
@@ -424,10 +425,16 @@ const gltf = new THREE.GLTFLoader();
 // materials from the cache can need two extras the standard material doesn't do:
 //  atlas: each vertex carries the rectangle of a shared texture sheet to repeat its texture in (_rect)
 //  ramp:  a greyscale texture recoloured by 2 or 3 colours (rocks, cloth, leather...)
-function patchMaterial(m) {
+function patchMaterial(m, hide) {
   const atlas = !!m.userData.atlas, ramp = m.userData.ramp;
-  if (!atlas && !ramp) return;
+  if (!atlas && !ramp && !hide) return;
   m.onBeforeCompile = shader => {
+    if (hide) {
+      shader.uniforms.wfHidden = hiddenU;
+      shader.vertexShader = shader.vertexShader.replace('#include <common>', '#include <common>\nattribute float _inst;\nuniform sampler2D wfHidden;')
+        .replace('#include <project_vertex>', `#include <project_vertex>
+          if (_inst >= 0.0) { vec2 hc = (vec2(mod(_inst, 256.0), floor(_inst / 256.0)) + 0.5) / 256.0; if (texture2D(wfHidden, hc).r > 0.5) gl_Position = vec4(2.0, 2.0, 2.0, 1.0); }`);
+    }
     if (ramp) {
       shader.uniforms.rampA = { value: new THREE.Vector3(...ramp.a) };
       shader.uniforms.rampB = { value: new THREE.Vector3(...ramp.b) };
@@ -447,15 +454,15 @@ function patchMaterial(m) {
         diffuseColor.rgb *= rc; diffuseColor.a *= texelColor.a;` : 'texelColor = mapTexelToLinear(texelColor); diffuseColor *= texelColor;'}
       #endif`);
   };
-  m.customProgramCacheKey = () => 'wf-' + (atlas ? 'a' : '') + (ramp ? 'r' + ramp.mode + ramp.ch : '');
+  m.customProgramCacheKey = () => 'wf-' + (atlas ? 'a' : '') + (ramp ? 'r' + ramp.mode + ramp.ch : '') + (hide ? 'h' : '');
   m.needsUpdate = true;
 }
-function fixMaterials(root) {
+function fixMaterials(root, hide = false) {
   root.traverse(o => {
     if (!o.isMesh) return;
     const mats = Array.isArray(o.material) ? o.material : [o.material];
     for (const m of mats) {
-      if (!m.userData.patched) { patchMaterial(m); m.userData.patched = true; }
+      if (!m.userData.patched) { patchMaterial(m, hide && !!o.geometry.attributes._inst); m.userData.patched = true; }
       if (m.map) m.map.anisotropy = 4;
     }
   });
@@ -484,7 +491,7 @@ function updateScenery() {
     if (L < 0) continue;
     t.busy = true; wloading++;
     gltf.load('/cache/world/' + t.levels[L].file, g => {
-      fixMaterials(g.scene); g.scene.traverse(o => { if (o.isMesh) o.matrixAutoUpdate = false; });
+      fixMaterials(g.scene, true); g.scene.traverse(o => { if (o.isMesh) o.matrixAutoUpdate = false; });
       for (const o of t.objs) { scenery.remove(o); disposeTree(o); }
       t.objs = [g.scene]; scenery.add(g.scene); t.cur = L; t.busy = false; wloading--;
     }, undefined, () => { t.busy = false; wloading--; t.cur = L; });
@@ -492,6 +499,133 @@ function updateScenery() {
 }
 function disposeTree(o) { o.traverse(m => { if (m.isMesh) { m.geometry.dispose(); const ms = Array.isArray(m.material) ? m.material : [m.material]; ms.forEach(x => { if (x.map) x.map.dispose(); x.dispose(); }); } }); }
 $('sceneryBtn').onclick = () => { scenery.visible = !scenery.visible; $('sceneryBtn').setAttribute('aria-pressed', String(scenery.visible)); };
+
+// ---------------------------------------------------------------- the map's own pieces: pick, remove, move/copy, place new ones
+// cache/scenery/index.json: types {key: {name, file, tris, size, count}}, instances [{i, name, type, pos, rot, scale, c, r, lo, hi}]
+// In map files a piece is identified by its object name + position, which is how the mods find it in the game.
+let SC = null; const SCI = new Map();             // piece index -> instance
+const removed = new Map();                        // piece index -> instance (hidden on the map)
+const hiddenData = new Uint8Array(256 * 256 * 4);
+const hiddenTex = new THREE.DataTexture(hiddenData, 256, 256, THREE.RGBAFormat);
+hiddenTex.magFilter = hiddenTex.minFilter = THREE.NearestFilter; hiddenTex.needsUpdate = true;
+const hiddenU = { value: hiddenTex };
+function setHidden(i, on) { if (i < 0 || i >= 65536) return; hiddenData[i * 4] = on ? 255 : 0; hiddenTex.needsUpdate = true; }
+async function loadSceneryIndex() {
+  try { SC = await fetch('/cache/scenery/index.json').then(r => { if (!r.ok) throw 0; return r.json(); }); } catch { SC = null; return; }
+  for (const it of SC.instances) SCI.set(it.i, it);
+  $('kindChips').querySelector('[data-kind="scenery"]').hidden = false;
+}
+const pieceId = it => ({ name: it.name, pos: it.pos.map(v => +v.toFixed(2)) });
+function findPiece(ref) {           // name + position -> instance (within 0.5 m)
+  let best = null, bd = 0.5;
+  for (const it of SC ? SC.instances : []) {
+    if (it.name !== ref.name) continue;
+    const d = Math.hypot(it.pos[0] - ref.pos[0], it.pos[1] - ref.pos[1], it.pos[2] - ref.pos[2]);
+    if (d < bd) { bd = d; best = it; }
+  }
+  return best;
+}
+// click on the scenery: exact triangle under the mouse -> which piece it belongs to (the _inst vertex attribute)
+const sray = new THREE.Raycaster();
+function pickPiece(cx, cy) {
+  if (!SC || !scenery.visible) return null;
+  const r = canvas.getBoundingClientRect();
+  sray.setFromCamera(new THREE.Vector2(((cx - r.left) / r.width) * 2 - 1, -((cy - r.top) / r.height) * 2 + 1), camera);
+  const ground = pickGround(cx, cy);
+  const gdist = ground ? camera.position.distanceTo(G2V(ground.x, ground.y, ground.z)) : Infinity;
+  const hits = sray.intersectObject(scenery, true);
+  for (const h of hits) {
+    if (h.distance > gdist + 0.5) break;
+    const at = h.object.geometry.attributes._inst;
+    if (!at || !h.face) continue;
+    const i = Math.round(at.getX(h.face.a));
+    if (i < 0 || removed.has(i) || !SCI.has(i)) continue;
+    return SCI.get(i);
+  }
+  return null;
+}
+// highlight box around the selected map piece
+const pieceBox = new THREE.Box3Helper(new THREE.Box3(), 0xffd166); pieceBox.visible = false; world.add(pieceBox);
+function showPieceBox(it) {
+  if (!it) { pieceBox.visible = false; return; }
+  pieceBox.box.min.set(it.lo[0] - 0.2, it.lo[1] - 0.2, it.lo[2] - 0.2); pieceBox.box.max.set(it.hi[0] + 0.2, it.hi[1] + 0.2, it.hi[2] + 0.2);
+  pieceBox.visible = true;
+}
+function removePiece(it, record = true) {
+  removed.set(it.i, it); setHidden(it.i, true);
+  if (record) pushUndo({ type: 'hide', i: it.i });
+}
+function restorePiece(i, record = true) {
+  removed.delete(i); setHidden(i, false);
+  if (record) pushUndo({ type: 'unhide', i });
+}
+// "Move or copy": the original is hidden and an editable copy put in its place
+function pieceToCopy(it, keepOriginal) {
+  const t = SC.types[it.type];
+  if (!t) { setStatus('This piece has no model to copy.', 'err'); return; }
+  const o = { id: uid++, kind: 'scenery', type: it.type, prefab: t.name, x: it.pos[0], y: it.pos[1], z: it.pos[2], ground: false, dy: 0, yaw: 0, scale: 1,
+              baseRot: it.rot.slice(), baseScale: it.scale.slice() };
+  if (!keepOriginal) { o.from = pieceId(it); removePiece(it, false); }
+  objects.push(o);
+  pushUndo({ type: 'copy', obj: o, hid: keepOriginal ? null : it.i });
+  state.piece = null; showPieceBox(null); state.sel = o.id;
+  rebuildMarkers(); renderSide(); afterChange();
+}
+function sceneryModel(o) {
+  const t = SC && SC.types[o.type]; if (!t) return null;
+  const e = sceneryGLB(o.type, t.file);
+  if (!e || e.state !== 'ok') return null;
+  const m = e.scene.clone(true);
+  const q = new THREE.Quaternion(...(o.baseRot || [0, 0, 0, 1]));
+  const yq = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), THREE.MathUtils.degToRad(o.yaw || 0));
+  m.quaternion.copy(yq.multiply(q));
+  const bs = o.baseScale || [1, 1, 1], s = o.scale ?? 1;
+  m.scale.set(bs[0] * s, bs[1] * s, bs[2] * s);
+  return m;
+}
+const SGLB = {};
+function sceneryGLB(key, file) {
+  let e = SGLB[key];
+  if (!e) {
+    e = SGLB[key] = { state: 'loading', scene: null };
+    gltf.load('/cache/scenery/types/' + encodeURIComponent(file), g => { fixMaterials(g.scene); e.scene = g.scene; e.state = 'ok'; prefabLoaded(); },
+      undefined, () => { e.state = 'fail'; prefabLoaded(); });
+  }
+  return e;
+}
+function renderPieceSide(side, it) {
+  const t = SC.types[it.type];
+  const h = document.createElement('h2'); h.textContent = (t ? t.name : it.name).replace(/_/g, ' '); side.append(h);
+  const meta = document.createElement('div'); meta.className = 'note mono';
+  meta.textContent = `part of the map · ${it.name} · x ${it.pos[0].toFixed(1)} z ${it.pos[2].toFixed(1)}` + (t ? ` · ${t.size.map(v => v.toFixed(1)).join(' × ')} m` : '');
+  side.append(meta);
+  const note = document.createElement('p'); note.className = 'note';
+  note.textContent = 'This is already in the game world. Remove it, or turn it into a copy you can move, turn and resize (the original is hidden in its place).';
+  side.append(note);
+  const bar = document.createElement('div'); bar.className = 'inline';
+  const mv = document.createElement('button'); mv.className = 'primary'; mv.textContent = 'Move it'; mv.onclick = () => pieceToCopy(it, false); mv.disabled = !t;
+  const cp = document.createElement('button'); cp.textContent = 'Copy it'; cp.onclick = () => pieceToCopy(it, true); cp.disabled = !t;
+  const rm = document.createElement('button'); rm.className = 'danger'; rm.textContent = 'Remove'; rm.onclick = () => { removePiece(it); state.piece = null; showPieceBox(null); renderSide(); afterChange(); };
+  const done = document.createElement('button'); done.textContent = 'Done'; done.onclick = () => { state.piece = null; showPieceBox(null); renderSide(); };
+  bar.append(mv, cp, rm, done); side.append(bar);
+}
+function renderRemovedList(side) {
+  if (!removed.size) return;
+  const l = document.createElement('div'); l.className = 'label'; l.textContent = `Removed from the map (${removed.size})`; side.append(l);
+  const list = document.createElement('div'); list.className = 'rowlist';
+  for (const [i, it] of removed) {
+    const r = document.createElement('div'); r.className = 'row';
+    const t = document.createElement('span'); t.className = 'nm'; t.textContent = (SC.types[it.type]?.name || it.name).replace(/_/g, ' ');
+    const moved = objects.some(o => o.from && findPiece(o.from) === it);
+    const c = document.createElement('small'); c.textContent = moved ? 'moved' : `${it.pos[0].toFixed(0)}, ${it.pos[2].toFixed(0)}`;
+    const b = document.createElement('button'); b.className = 'small'; b.textContent = 'Put back';
+    b.onclick = e => { e.stopPropagation(); restorePiece(i); renderSide(); afterChange(); };
+    r.append(t, c, b);
+    r.onclick = () => { goTo(it.pos[0], it.pos[2], 60); };
+    list.append(r);
+  }
+  side.append(list);
+}
 
 // ---------------------------------------------------------------- real models for placed things (the String Forge model data)
 let CAT = null, BLOB = null, ATT = null;
@@ -603,6 +737,7 @@ function assemble(p, world, group, root) {
   }
 }
 function modelFor(o) {
+  if (o.kind === 'scenery') { const m = sceneryModel(o); if (!m) return null; const g = new THREE.Group(); g.add(m); return g; }
   if (!CAT) return null;
   const g = new THREE.Group();
   if (o.string && ATT) {
@@ -730,7 +865,12 @@ canvas.addEventListener('pointerdown', e => {
   } else if (state.tool === 'select') {
     if (state.place) { const p = pickGround(e.clientX, e.clientY); if (p) placeObject(p); return; }
     const id = pickMarker(e.clientX, e.clientY);
+    if (id == null) {
+      const it = pickPiece(e.clientX, e.clientY);
+      if (it) { state.sel = null; state.piece = it; showPieceBox(it); rebuildMarkers(); renderSide(); return; }
+    }
     if (id != null) {
+      state.piece = null; showPieceBox(null);
       selectObj(id); const o = objects.find(q => q.id === id);
       controls.enabled = false; canvas.setPointerCapture(e.pointerId);
       dragging = { o, before: JSON.stringify(o), moved: false };
@@ -785,6 +925,12 @@ function applyAction(a, undo) {
     if (undo) objects = objects.filter(o => o.id !== a.obj.id); else objects.push(a.obj);
   } else if (a.type === 'remove') {
     if (undo) objects.splice(a.index, 0, a.obj); else objects = objects.filter(o => o.id !== a.obj.id);
+  } else if (a.type === 'hide' || a.type === 'unhide') {
+    const hideNow = (a.type === 'hide') !== undo;
+    if (hideNow) { const it = SCI.get(a.i); if (it) removePiece(it, false); } else restorePiece(a.i, false);
+  } else if (a.type === 'copy') {
+    if (undo) { objects = objects.filter(o => o.id !== a.obj.id); if (a.hid != null) restorePiece(a.hid, false); }
+    else { objects.push(a.obj); if (a.hid != null) { const it = SCI.get(a.hid); if (it) removePiece(it, false); } }
   } else if (a.type === 'edit') {
     const i = objects.findIndex(o => o.id === a.id); if (i >= 0) objects[i] = JSON.parse(undo ? a.before : a.after);
   }
@@ -808,8 +954,9 @@ function decodeHead(str) {   // first number of a spawn string = the prefab
 function placeObject(p) {
   const pl = state.place;
   const o = { id: uid++, prefab: pl.prefab, hash: pl.hash, x: +p.x.toFixed(2), z: +p.z.toFixed(2), y: +p.y.toFixed(2), ground: true, dy: 0, yaw: 0, scale: 1 };
+  if (pl.kind === 'scenery') Object.assign(o, { kind: 'scenery', type: pl.type, baseRot: [0, 0, 0, 1], baseScale: [1, 1, 1] }), delete o.hash;
   if (pl.string) o.string = pl.string;
-  if (isSpawner(o.prefab)) Object.assign(o, { creature: '', max: 3, respawnMinutes: 10 });
+  if (isSpawner(o.prefab) && o.kind !== 'scenery') Object.assign(o, { creature: '', max: 3, respawnMinutes: 10 });
   objects.push(o); pushUndo({ type: 'add', obj: o });
   state.sel = o.id;
   if (pl.string) state.place = null;
@@ -837,12 +984,12 @@ function updatePreview() {
   const pl = state.place;
   $('previewBox').hidden = !pl;
   if (!pl) return;
-  const key = pl.prefab + '|' + (pl.string || '');
+  const key = pl.prefab + '|' + (pl.string || '') + '|' + (pl.type || '');
   if (pv.key === key && pv.model) return;
   if (!pv.renderer) { pv.renderer = new THREE.WebGLRenderer({ canvas: pvCanvas, antialias: true, alpha: true }); pv.renderer.outputEncoding = THREE.sRGBEncoding; pv.renderer.setPixelRatio(Math.min(2, devicePixelRatio || 1)); pv.renderer.setSize(240, 150, false); }
   if (!pv.mir) { pv.mir = new THREE.Group(); pv.mir.scale.z = -1; pv.scene.add(pv.mir); }
   if (pv.model) pv.mir.remove(pv.model);
-  pv.model = modelFor({ prefab: pl.prefab, string: pl.string, yaw: 0, scale: 1 });
+  pv.model = modelFor({ prefab: pl.prefab, string: pl.string, kind: pl.kind, type: pl.type, yaw: 0, scale: 1 });
   pv.key = pv.model ? key : null;
   $('previewName').textContent = pretty(pl.prefab) + (pv.model ? '' : ' (no model yet)');
   if (!pv.model) return;
@@ -873,6 +1020,15 @@ function thumbFor(name) {
   return img;
 }
 function drawThumb(name) {
+  let m = null;
+  if (name.startsWith('sc:')) {
+    const t = SC && SC.types[name.slice(3)]; if (!t) return null;
+    const e = sceneryGLB(name.slice(3), t.file);
+    if (e.state === 'loading') return 'later';
+    if (e.state !== 'ok') return null;
+    m = e.scene.clone(true);
+    return frameThumb(m);
+  }
   if (!CAT) return 'later';
   const part = CAT.parts[name];
   if (PIDX && PIDX[name]) { const e = prefabGLB(name); if (e.state === 'loading') return 'later'; }
@@ -880,8 +1036,11 @@ function drawThumb(name) {
     if (!part || !part.mesh) return null;
     if (part.mesh.chunk != null && MCHUNKS[part.mesh.chunk] === undefined) { loadMChunk(part.mesh.chunk); return 'later'; }
   }
-  const m = modelFor({ prefab: name, yaw: 0, scale: 1 });
+  m = modelFor({ prefab: name, yaw: 0, scale: 1 });
   if (!m) return null;
+  return frameThumb(m);
+}
+function frameThumb(m) {
   if (!TH.r) { TH.r = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true }); TH.r.setSize(96, 96); TH.r.outputEncoding = THREE.sRGBEncoding; }
   if (!TH.mir) { TH.mir = new THREE.Group(); TH.mir.scale.z = -1; TH.scene.add(TH.mir); }
   TH.mir.add(m); TH.mir.updateMatrixWorld(true);
@@ -907,8 +1066,29 @@ function thumbTick() {
     TH.imgs[name] = new Set();
   }
 }
+function renderSceneryTypes(box) {
+  const q = $('prefabSearch').value.trim().toLowerCase().replace(/\s+/g, '_');
+  const keys = Object.keys(SC.types).filter(k => !q || SC.types[k].name.toLowerCase().includes(q))
+    .sort((a, b) => SC.types[a].name.localeCompare(SC.types[b].name) || SC.types[b].count - SC.types[a].count);
+  const seen = {};
+  for (const k of keys.slice(0, 300)) {
+    const t = SC.types[k]; seen[t.name] = (seen[t.name] || 0) + 1;
+    const r = document.createElement('div'); r.className = 'row' + (state.place && state.place.type === k ? ' sel' : ''); r.tabIndex = 0;
+    const nm = document.createElement('span'); nm.className = 'nm'; nm.textContent = t.name.replace(/_/g, ' ') + (seen[t.name] > 1 ? ` (${seen[t.name]})` : '');
+    const c = document.createElement('small'); c.textContent = `×${t.count}`; c.title = `${t.count} on the map · ${t.size.map(v => v.toFixed(1)).join(' × ')} m`;
+    r.append(thumbFor('sc:' + k), nm, c);
+    const pick = () => { state.place = state.place && state.place.type === k ? null : { kind: 'scenery', type: k, prefab: t.name }; setTool('select', true); renderPrefabs(); updateHint(); };
+    r.onclick = pick; r.onkeydown = e => { if (e.key === 'Enter') pick(); };
+    box.append(r);
+  }
+  updatePreview();
+  const p = document.createElement('div'); p.className = 'note';
+  p.textContent = keys.length > 300 ? `Showing 300 of ${keys.length}. Search to narrow it down.` : keys.length ? 'Pieces of the game world. Click a piece on the map to remove or move it.' : 'Nothing matches.';
+  box.append(p);
+}
 function renderPrefabs() {
   const box = $('prefabList'); box.textContent = '';
+  if (state.kind === 'scenery' && SC) { renderSceneryTypes(box); return; }
   const q = $('prefabSearch').value.trim().toLowerCase().replace(/\s+/g, '_');
   const names = Object.keys(PREFABS).filter(n => prefabMatches(n) && (!q || n.toLowerCase().includes(q))).sort();
   for (const n of names.slice(0, 300)) {
@@ -940,17 +1120,20 @@ $('placeStringBtn').onclick = () => {
 function num(v, on, step = 'any') { const i = document.createElement('input'); i.type = 'number'; i.step = step; i.value = String(v); i.oninput = () => { const x = Number(i.value); if (i.value !== '' && Number.isFinite(x)) on(x); }; return i; }
 function renderSide() {
   const side = $('side'); side.textContent = '';
+  if (state.piece && SC) { renderPieceSide(side, state.piece); return; }
   const o = objects.find(q => q.id === state.sel);
   if (!o) {
     const h = document.createElement('h2'); h.textContent = 'Placed things'; side.append(h);
     const list = document.createElement('div'); list.className = 'rowlist'; list.id = 'objList'; side.append(list);
     renderObjList();
     const n = document.createElement('p'); n.className = 'note';
-    n.textContent = 'Red pins are enemy spawners, blue pins are items and props. Choose Objects, then drag a pin to move it, or click one to edit it.';
-    side.append(n); return;
+    n.textContent = 'Red pins are enemy spawners, blue pins are items and props. Choose Objects, then drag a pin to move it, or click one to edit it. Click a building, rock or tree to remove or move it.';
+    side.append(n);
+    if (SC) renderRemovedList(side);
+    return;
   }
   const h = document.createElement('h2'); h.textContent = pretty(o.prefab); side.append(h);
-  const meta = document.createElement('div'); meta.className = 'note mono'; meta.textContent = `prefab ${o.hash}` + (o.string ? ' · custom String Forge item' : ''); side.append(meta);
+  const meta = document.createElement('div'); meta.className = 'note mono'; meta.textContent = o.kind === 'scenery' ? 'map piece' + (o.from ? ' · moved from its place on the map' : ' · new copy') : `prefab ${o.hash}` + (o.string ? ' · custom String Forge item' : ''); side.append(meta);
   const before = JSON.stringify(o);
   const commit = () => { pushUndo({ type: 'edit', id: o.id, before, after: JSON.stringify(o) }); };
   let dirty = false;
@@ -1038,7 +1221,19 @@ function mapFile() {
     name: $('mapName').value.trim() || 'Untitled map', url: $('mapUrl').value.trim(),
     terrain: { base: 'MasterTerrainData', origin: [ORIGIN, ORIGIN], size: 4096, heightMax: HMAX,
       strokes: strokes.map(s => ({ op: s.op, r: s.r, s: s.s, k: s.k, t: s.t, pts: s.pts })) },
-    objects: objects.map(o => {
+    remove: [...removed.values()].map(pieceId),
+    scenery: objects.filter(o => o.kind === 'scenery').map(o => {
+      const q = new THREE.Quaternion(...(o.baseRot || [0, 0, 0, 1]));
+      const fq = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), THREE.MathUtils.degToRad(o.yaw || 0)).multiply(q);
+      const bs = o.baseScale || [1, 1, 1], sc = o.scale ?? 1;
+      const like = SC && SC.instances.find(it => it.type === o.type);
+      const r = { name: o.prefab, type: o.type, pos: [o.x, +objY(o).toFixed(2), o.z], ground: !!o.ground, dy: o.dy || 0,
+                  rot: [fq.x, fq.y, fq.z, fq.w].map(v => +v.toFixed(5)), scale: bs.map(v => +(v * sc).toFixed(4)) };
+      if (like) r.copyOf = pieceId(like);          // the mods clone this piece of the map
+      if (o.from) r.from = o.from;                  // the piece it replaces (also listed in "remove")
+      return r;
+    }),
+    objects: objects.filter(o => o.kind !== 'scenery').map(o => {
       const r = { prefab: o.prefab, hash: o.hash, pos: [o.x, +objY(o).toFixed(2), o.z], ground: !!o.ground, dy: o.dy || 0, yaw: o.yaw || 0, scale: o.scale ?? 1 };
       if (o.string) r.string = o.string;
       if (isSpawner(o.prefab)) Object.assign(r, { creature: o.creature || '', max: o.max ?? 3, respawnMinutes: o.respawnMinutes ?? 10 });
@@ -1049,8 +1244,14 @@ function mapFile() {
 function loadMap(m) {
   if (!m || m.format !== 'worldforge-map') throw new Error('This isn’t a WorldForge map file.');
   strokes = (m.terrain?.strokes || []).map(s => ({ op: s.op, r: +s.r, s: +s.s, k: +s.k, t: +s.t, pts: (s.pts || []).map(p => [+p[0], +p[1]]) }));
+  for (const i of [...removed.keys()]) restorePiece(i, false);
+  for (const ref of m.remove || []) { const it = findPiece(ref); if (it) removePiece(it, false); }
+  const sceneryObjs = (m.scenery || []).map(o => ({ id: uid++, kind: 'scenery', type: o.type, prefab: o.name, x: o.pos[0], y: o.pos[1], z: o.pos[2],
+    ground: !!o.ground, dy: o.dy || 0, yaw: 0, scale: 1, baseRot: o.rot || [0, 0, 0, 1], baseScale: o.scale || [1, 1, 1], ...(o.from ? { from: o.from } : {}) }));
+  state.piece = null; showPieceBox(null);
   objects = (m.objects || []).map(o => ({ id: uid++, prefab: o.prefab, hash: o.hash, x: o.pos[0], y: o.pos[1], z: o.pos[2], ground: !!o.ground, dy: o.dy || 0, yaw: o.yaw || 0, scale: o.scale ?? 1,
     ...(o.string ? { string: o.string } : {}), ...(o.creature != null ? { creature: o.creature, max: o.max, respawnMinutes: o.respawnMinutes } : {}) }));
+  objects.push(...sceneryObjs);
   $('mapName').value = m.name || ''; $('mapUrl').value = m.url || '';
   undoStack = []; redoStack = []; syncUndo(); state.sel = null;
   replayAll(); rebuildMarkers(); renderSide(); afterChange();
@@ -1101,10 +1302,11 @@ $('clearBtn').onclick = () => {
 };
 function afterChange() {
   const dabs = strokes.reduce((a, s) => a + s.pts.length, 0);
-  const sp = objects.filter(o => isSpawner(o.prefab)).length;
+  const sp = objects.filter(o => o.kind !== 'scenery' && isSpawner(o.prefab)).length;
+  const scn = objects.filter(o => o.kind === 'scenery').length;
   const size = JSON.stringify(mapFile()).length;
   $('stats').innerHTML = '';
-  for (const [k, v] of [['Brush strokes', strokes.length], ['Brush dabs', dabs], ['Spawners', sp], ['Other things', objects.length - sp], ['File size', size > 1e6 ? (size / 1e6).toFixed(1) + ' MB' : Math.ceil(size / 1024) + ' KB']]) {
+  for (const [k, v] of [['Brush strokes', strokes.length], ['Brush dabs', dabs], ['Spawners', sp], ['Other things', objects.length - sp - scn], ['Map pieces placed', scn], ['Map pieces removed', removed.size], ['File size', size > 1e6 ? (size / 1e6).toFixed(1) + ' MB' : Math.ceil(size / 1024) + ' KB']]) {
     const s = document.createElement('span'); const b = document.createElement('b'); b.textContent = v; s.append(k + ' ', b); $('stats').append(s);
   }
   try { localStorage.setItem('worldforge.draft', JSON.stringify(mapFile())); } catch {}
@@ -1124,10 +1326,10 @@ async function boot() {
   H = new Float32Array(BASE);
   PREFABS = p; for (const [n, h] of Object.entries(p)) HASH2NAME[h] = n;
   setTool('raise');
+  await loadPrefabIndex(); await loadSceneryIndex();
   let draft = null; try { draft = JSON.parse(localStorage.getItem('worldforge.draft') || 'null'); } catch {}
-  if (draft && (draft.terrain?.strokes?.length || draft.objects?.length)) { try { loadMap(draft); setStatus('Picked up where you left off.', 'ok'); } catch {} }
+  if (draft && (draft.terrain?.strokes?.length || draft.objects?.length || draft.scenery?.length || draft.remove?.length)) { try { loadMap(draft); setStatus('Picked up where you left off.', 'ok'); } catch {} }
   else afterChange();
-  await loadPrefabIndex();
   renderPrefabs(); renderSide();
   goTo(...TOWN, 700);
   loadModels(); loadScenery();

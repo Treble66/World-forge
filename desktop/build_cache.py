@@ -15,6 +15,8 @@ Writes
   cache\\world\\index.json        scenery tiles (128 m) and their detail levels
   cache\\world\\t_X_Z_lK.glb       scenery for one tile at detail level K (0 = full, 1 = medium, 2 = far)
   cache\\prefabs\\*.glb           every placeable thing at full detail (for the lists, previews and placed objects)
+  cache\\scenery\\index.json      every piece of the map (name, position, rotation, size) and each kind of piece
+  cache\\scenery\\types\\*.glb     each kind of map piece once, at full detail, for placing copies
   cache\\tex\\*.jpg|png           every texture the scenery uses, once (max 1024 px)
   cache\\bundles.json             which game file holds what (makes the next run quicker)
   cache\\log.txt
@@ -94,6 +96,30 @@ def normal_matrix(M):
            [(b[2] * c[0] - b[0] * c[2]) / det, (a[0] * c[2] - a[2] * c[0]) / det, (a[2] * b[0] - a[0] * b[2]) / det],
            [(b[0] * c[1] - b[1] * c[0]) / det, (a[1] * c[0] - a[0] * c[1]) / det, (a[0] * b[1] - a[1] * b[0]) / det]]
     return [[inv[j][i] for j in range(3)] for i in range(3)], det     # inverse transpose
+
+def affine_inverse(M):
+    nm, det = normal_matrix(M)
+    if nm is None: return None
+    R = [[nm[j][i] for j in range(3)] for i in range(3)]          # normal_matrix is the inverse transposed
+    t = [M[0][3], M[1][3], M[2][3]]
+    return [[R[i][0], R[i][1], R[i][2], -(R[i][0] * t[0] + R[i][1] * t[1] + R[i][2] * t[2])] for i in range(3)]
+def decompose(M):
+    cols = [[M[0][j], M[1][j], M[2][j]] for j in range(3)]
+    sc = [max(1e-9, (c[0] ** 2 + c[1] ** 2 + c[2] ** 2) ** 0.5) for c in cols]
+    _, det = normal_matrix(M)
+    if det < 0: sc[0] = -sc[0]
+    r = [[cols[j][i] / sc[j] for j in range(3)] for i in range(3)]
+    tr = r[0][0] + r[1][1] + r[2][2]
+    if tr > 0:
+        S = (tr + 1) ** 0.5 * 2; w = S / 4; x = (r[2][1] - r[1][2]) / S; y = (r[0][2] - r[2][0]) / S; z = (r[1][0] - r[0][1]) / S
+    elif r[0][0] > r[1][1] and r[0][0] > r[2][2]:
+        S = (1 + r[0][0] - r[1][1] - r[2][2]) ** 0.5 * 2; w = (r[2][1] - r[1][2]) / S; x = S / 4; y = (r[0][1] + r[1][0]) / S; z = (r[0][2] + r[2][0]) / S
+    elif r[1][1] > r[2][2]:
+        S = (1 + r[1][1] - r[0][0] - r[2][2]) ** 0.5 * 2; w = (r[0][2] - r[2][0]) / S; x = (r[0][1] + r[1][0]) / S; y = S / 4; z = (r[1][2] + r[2][1]) / S
+    else:
+        S = (1 + r[2][2] - r[0][0] - r[1][1]) ** 0.5 * 2; w = (r[1][0] - r[0][1]) / S; x = (r[0][2] + r[2][0]) / S; y = (r[1][2] + r[2][1]) / S; z = S / 4
+    return [M[0][3], M[1][3], M[2][3]], [x, y, z, w], sc
+def base_name(n): return re.sub(r"\s*\(\d+\)$", "", re.sub(r"\(Clone\)", "", n or "")).strip() or "?"
 
 # ---------------------------------------------------------------- terrain
 def export_terrain(UnityPy):
@@ -314,8 +340,8 @@ def mesh_data(mr):
 
 # ---------------------------------------------------------------- tiles: per tile, per level, per material: vertex lists
 class Prim:
-    __slots__ = ("p", "n", "uv", "rect", "col", "idx", "count")
-    def __init__(self): self.p, self.n, self.uv, self.rect, self.col, self.idx, self.count = array("f"), array("f"), array("f"), array("f"), array("f"), array("I"), 0
+    __slots__ = ("p", "n", "uv", "rect", "col", "inst", "idx", "count")
+    def __init__(self): self.p, self.n, self.uv, self.rect, self.col, self.inst, self.idx, self.count = array("f"), array("f"), array("f"), array("f"), array("f"), array("f"), array("I"), 0
 tiles = {}           # (tx, tz, level) -> {material key: Prim}
 materials_used = {}
 stats = {"objects": 0, "tris": [0, 0, 0], "skipped": 0, "bundles": 0, "errors": 0}
@@ -336,7 +362,7 @@ def add_piece(level, mat, V, Nn, U, R, tri_idx, M, nmat, flip):
     if abs(cx) > 2100 or abs(cz) > 2100: return None
     return P, used, size, cx, cz
 
-def emit(level, mat, P, used, Nn, U, R, tri_idx, nmat, cx, cz, flip, Cc=None):
+def emit(level, mat, P, used, Nn, U, R, tri_idx, nmat, cx, cz, flip, Cc=None, inst=None):
     tx, tz = int((cx + 2048) // TILE), int((cz + 2048) // TILE)
     t = tiles.setdefault((tx, tz, level), {})
     mk = mat["key"] if mat else "none"
@@ -344,6 +370,7 @@ def emit(level, mat, P, used, Nn, U, R, tri_idx, nmat, cx, cz, flip, Cc=None):
     pr = t.get(mk)
     if pr is None: pr = t[mk] = Prim()
     put_piece(pr, P, used, Nn, U, R, tri_idx, nmat, flip, Cc)
+    pr.inst.extend([float(inst if inst is not None else -1)] * len(used))
     stats["tris"][level] += len(tri_idx)
 
 def put_piece(pr, P, used, Nn, U, R, tri_idx, nmat, flip, Cc=None):
@@ -369,7 +396,8 @@ def put_piece(pr, P, used, Nn, U, R, tri_idx, nmat, flip, Cc=None):
         else: pr.idx.extend((base + remap[a], base + remap[b], base + remap[c]))
     pr.count += len(used)
 
-def process_bundle(objs):
+scenery_types, scenery_instances, next_piece = {}, [], [0]
+def process_bundle(objs, fn=""):
     tr_data, lodgroups, renderers = {}, [], []
     for obj in objs:
         t = obj.type.name
@@ -379,6 +407,26 @@ def process_bundle(objs):
             elif t == "MeshRenderer": renderers.append(obj)
         except Exception: pass
     if not renderers: return
+    # a "piece" of the map is an object with its own detail levels (LODGroup), else the object that has the mesh
+    go_of_tr = {pid: getattr(d.m_GameObject, "m_PathID", 0) for pid, d in tr_data.items()}
+    lod_gos = {getattr(g.m_GameObject, "m_PathID", 0) for g in lodgroups}
+    def piece_root(trp):
+        t = trp
+        for _ in range(5):
+            if t is None or t not in tr_data: break
+            if go_of_tr.get(t) in lod_gos: return t
+            t = getattr(tr_data[t].m_Father, "m_PathID", 0) or None
+        return trp
+    pieces = {}
+    def piece(root_tr):
+        pc = pieces.get(root_tr)
+        if pc is None:
+            W = wm(root_tr)
+            go = deref(tr_data[root_tr].m_GameObject) if root_tr in tr_data else None
+            next_piece[0] += 1
+            pc = pieces[root_tr] = {"i": next_piece[0] - 1, "name": getattr(go, "m_Name", "?"), "W": W,
+                                    "inv": affine_inverse(W) if W is not None else None, "lod0": [], "lo": [1e9] * 3, "hi": [-1e9] * 3}
+        return pc
     world = {}
     def wm(pid):
         if pid in world: return world[pid]
@@ -443,6 +491,12 @@ def process_bundle(objs):
             nmat, det = (None, 1) if M is None else normal_matrix(M)
             if M is not None and nmat is None: continue
             mats = list(r.m_Materials or [])
+            pc = piece(piece_root(trp)) if trp is not None else None
+            Mloc = None
+            if pc is not None and pc["inv"] is not None and 0 in lv:
+                Mloc = pc["inv"] if M is None else mul(pc["inv"], M)
+                nloc, dloc = normal_matrix(Mloc)
+                if nloc is None: Mloc = None
             for si, smi in enumerate(use):
                 if smi >= len(subs): continue
                 tri = [tuple(t) for t in subs[smi]]
@@ -454,13 +508,47 @@ def process_bundle(objs):
                 if not batched and abs(cx) < 15 and abs(cz) < 15: continue     # prefab content sitting at the origin, not placed in the world
                 if mat and not mat.get("tex") and mat.get("color") is None:
                     g = guess_colour(name); mat = dict(mat, color=g) if g else mat
+                vc = Cc if (mat and mat.get("vcol")) else None
                 for level in sorted(lv):
                     if not in_lod and size < MIN_SIZE[level]: continue
-                    emit(level, mat, P, used, Nn, U, R, tri, nmat, cx, cz, det < 0, Cc if (mat and mat.get("vcol")) else None)
+                    emit(level, mat, P, used, Nn, U, R, tri, nmat, cx, cz, det < 0, vc, pc["i"] if pc else None)
+                if pc is not None:
+                    for k in range(3):
+                        pc["lo"][k] = min(pc["lo"][k], min(p[k] for p in P)); pc["hi"][k] = max(pc["hi"][k], max(p[k] for p in P))
+                    if Mloc is not None:
+                        got_l = add_piece(0, None, V, Nn, U, R, tri, Mloc, nloc, dloc < 0)
+                        if got_l: pc["lod0"].append((mat, got_l[0], got_l[1], Nn, U, R, tri, nloc, dloc < 0, vc))
             stats["objects"] += 1
         except Exception as e:
             if stats["errors"] < 15: log("   piece failed:", repr(e)[:200])
             stats["errors"] += 1
+    # every piece goes in the list (for selecting, removing, moving); each new kind of piece is saved once at full detail
+    for root_tr, pc in sorted(pieces.items(), key=lambda kv: kv[1]["i"]):
+        if pc["lo"][0] > pc["hi"][0] or pc["W"] is None: continue
+        tris0 = sum(len(x[6]) for x in pc["lod0"])
+        tkey = None
+        if tris0:
+            tkey = f"{base_name(pc['name'])}|{tris0}"
+            if tkey not in scenery_types:
+                prims = {}
+                for (mat, P, used, Nn, U, R, tri, nl, flip, vc) in pc["lod0"]:
+                    mk = mat["key"] if mat else "none"
+                    if mk not in prims: prims[mk] = (mat, Prim())
+                    put_piece(prims[mk][1], P, used, Nn, U, R, tri, nl, flip, vc)
+                fname = f"{safe(base_name(pc['name']))}_{len(scenery_types)}.glb"
+                size = write_glb(os.path.join(CACHE, "scenery", "types", fname), prims)
+                if size:
+                    lo = [min(p[k] for (_, P, *_r) in pc["lod0"] for p in P) for k in range(3)]
+                    hi = [max(p[k] for (_, P, *_r) in pc["lod0"] for p in P) for k in range(3)]
+                    scenery_types[tkey] = {"name": base_name(pc["name"]), "file": fname, "tris": tris0, "size": [round(hi[k] - lo[k], 2) for k in range(3)], "count": 0}
+                else: tkey = None
+        pos, rot, sc = decompose(pc["W"])
+        c = [(pc["lo"][k] + pc["hi"][k]) / 2 for k in range(3)]
+        rad = 0.5 * sum((pc["hi"][k] - pc["lo"][k]) ** 2 for k in range(3)) ** 0.5
+        if tkey: scenery_types[tkey]["count"] += 1
+        scenery_instances.append({"i": pc["i"], "name": pc["name"], "type": tkey, "pos": [round(v, 3) for v in pos], "rot": [round(v, 5) for v in rot],
+                                  "scale": [round(v, 4) for v in sc], "c": [round(v, 2) for v in c], "r": round(rad, 2),
+                                  "lo": [round(v, 2) for v in pc["lo"]], "hi": [round(v, 2) for v in pc["hi"]]})
 
 # ---------------------------------------------------------------- glTF binary writer
 def srgb_to_linear(c): return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
@@ -484,6 +572,7 @@ def write_glb(path, prims):
                  "TEXCOORD_0": acc(pr.uv, 5126, "VEC2", pr.count, 34962)}
         if mat and mat.get("atlas"): attrs["_RECT"] = acc(pr.rect, 5126, "VEC4", pr.count, 34962)
         if mat and mat.get("vcol") and len(pr.col) == pr.count * 3: attrs["COLOR_0"] = acc(pr.col, 5126, "VEC3", pr.count, 34962)
+        if len(pr.inst) == pr.count: attrs["_INST"] = acc(pr.inst, 5126, "SCALAR", pr.count, 34962)
         ind = acc(pr.idx, 5125, "SCALAR", len(pr.idx), 34963)
         col = (mat or {}).get("color") or [0.6, 0.6, 0.58, 1]
         gm = {"name": (mat or {}).get("name", "none"), "pbrMetallicRoughness": {"baseColorFactor": [srgb_to_linear(c) for c in col[:3]] + [1.0], "metallicFactor": 0, "roughnessFactor": 1}}
@@ -621,6 +710,9 @@ def export_prefabs(UnityPy):
 def main():
     import UnityPy
     os.makedirs(os.path.join(CACHE, "world"), exist_ok=True); os.makedirs(os.path.join(CACHE, "tex"), exist_ok=True)
+    if "--prefabs-only" not in FLAGS:
+        import shutil; shutil.rmtree(os.path.join(CACHE, "scenery"), ignore_errors=True)
+    os.makedirs(os.path.join(CACHE, "scenery", "types"), exist_ok=True)
     log("WorldForge cache builder | UnityPy", getattr(UnityPy, "__version__", "?"), "| game:", os.path.abspath(GAME), "| textures:", TEXTURES)
     if not os.path.isdir(AA):
         log("Can't find the game's map files at", AA)
@@ -651,7 +743,7 @@ def main():
                     objs.extend(getattr(inner, "objects", {}).values() if isinstance(getattr(inner, "objects", None), dict) else [])
             if not objs: objs = [o for o in env.objects if getattr(o.assets_file, "name", "").lower() in {c.lower() for c in cab_names_for(env, new)}]
             mesh_cache.clear()
-            process_bundle(objs)
+            process_bundle(objs, fn)
             stats["bundles"] += 1
             unload(env, bf, bc)
         except Exception as e:
@@ -661,6 +753,9 @@ def main():
     # write tiles
     for f in os.listdir(os.path.join(CACHE, "world")):
         if f.endswith(".glb"): os.remove(os.path.join(CACHE, "world", f))
+    scenery_instances.sort(key=lambda e: e["i"])
+    json.dump({"types": scenery_types, "instances": scenery_instances}, open(os.path.join(CACHE, "scenery", "index.json"), "w"), separators=(",", ":"))
+    log(f"scenery: {len(scenery_instances)} pieces on the map, {len(scenery_types)} kinds")
     index = {"tile": TILE, "origin": -2048, "levels": LEVELS, "tiles": []}
     bykey = {}
     for (tx, tz, lvl), prims in tiles.items():
