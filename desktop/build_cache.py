@@ -218,9 +218,10 @@ def export_ground(UnityPy):
     if diffuse and diffuse[1].get("slices"):
         info["layers"] = [{"index": k, "name": f"Layer {k}", "color": s_["color"], "file": s_["file"]} for k, s_ in enumerate(diffuse[1]["slices"])]
     if control and info["layers"]:
-        cimg = control[1][0].convert("RGBA").resize((S, S), Image.NEAREST)
+        SM = max(S, min(2048, int(control[1][1]["w"] or S)))      # keep the control texture's own detail (up to 2048)
+        cimg = control[1][0].convert("RGBA").resize((SM, SM), Image.NEAREST)
         cols = [l["color"] for l in info["layers"]]; n = len(cols)
-        out = Image.new("RGB", (S, S)); px = []
+        out = Image.new("RGB", (SM, SM)); px = []
         for (r, g, b, a) in cimg.getdata():
             i1, i2, w = min(n - 1, r), min(n - 1, g), b / 255
             c1, c2 = cols[i1], cols[i2]

@@ -305,6 +305,40 @@ function dab(g, n, sp, op, x, z, r, s, k, t) {
   }
   return any ? [i0, i1, j0, j1] : null;
 }
+function dabPaint(x, z, r, a, layer, noTex) {
+  const i0 = Math.max(0, Math.floor((x - r - ORIGIN) / PSP)), i1 = Math.min(PG - 1, Math.ceil((x + r - ORIGIN) / PSP));
+  const j0 = Math.max(0, Math.floor((z - r - ORIGIN) / PSP)), j1 = Math.min(PG - 1, Math.ceil((z + r - ORIGIN) / PSP));
+  if (i1 < i0 || j1 < j0) return null;
+  const r2 = r * r;
+  for (let j = j0; j <= j1; j++) { const dz = ORIGIN + j * PSP - z;
+    for (let i = i0; i <= i1; i++) { const dx = ORIGIN + i * PSP - x, d2 = dx * dx + dz * dz; if (d2 >= r2) continue;
+      const q = 1 - d2 / r2, f = q * q * a, k = j * PG + i;
+      if (layer === 255) { pW[k] = Math.max(0, pW[k] - f); if (pW[k] === 0) pL[k] = 255; }
+      else if (pL[k] === layer) pW[k] = Math.min(1, pW[k] + f);
+      else if (pL[k] === 255) { pL[k] = layer; pW[k] = Math.min(1, f); }
+      else { const w = pW[k] - f; if (w < 0) { pL[k] = layer; pW[k] = Math.min(1, -w); } else pW[k] = w; }
+    } }
+  if (!noTex) paintTexRegion(i0, i1, j0, j1);
+  return [i0 * 2, i1 * 2, j0 * 2, j1 * 2];
+}
+const paintAmount = () => 0.04 + state.strength / 100 * 0.6;
+const layerIndex = id => { if (id === 'clear') return 255; const i = PAINT_LAYERS.findIndex(l => l.id === id); return i < 0 ? 255 : i; };
+const paintData = new Uint8Array(PG * PG * 4);
+let paintTex = null;
+function paintTexel(k) {
+  const L = pL[k], o = k * 4;
+  if (L === 255 || !PAINT_LAYERS[L]) { paintData[o + 3] = 0; return; }
+  const c = PAINT_LAYERS[L].color; paintData[o] = c[0] * 255; paintData[o + 1] = c[1] * 255; paintData[o + 2] = c[2] * 255; paintData[o + 3] = pW[k] * 255;
+}
+function paintTexRegion(i0, i1, j0, j1) {        // in paint-grid points
+  if (!paintTex) return;
+  i0 = Math.max(0, i0); j0 = Math.max(0, j0); i1 = Math.min(PG - 1, i1); j1 = Math.min(PG - 1, j1); if (i1 < i0 || j1 < j0) return;
+  const w = i1 - i0 + 1, h = j1 - j0 + 1, sub = new Uint8Array(w * h * 4);
+  for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) { const k = j * PG + i; paintTexel(k); sub.set(paintData.subarray(k * 4, k * 4 + 4), ((j - j0) * w + (i - i0)) * 4); }
+  const t = new THREE.DataTexture(sub, w, h, THREE.RGBAFormat);
+  renderer.copyTextureToTexture(new THREE.Vector2(i0, j0), t, paintTex); t.dispose();
+}
+function replayPaint() { pL.fill(255); pW.fill(0); for (const s of paintStrokes) { const L = layerIndex(s.layer); for (const [x, z] of s.pts) dabPaint(x, z, s.r, s.s, L, true); } if (paintTex) { for (let k = 0; k < PG * PG; k++) paintTexel(k); paintTex.needsUpdate = true; } markAllDirty(); }
 const metresPerDab = () => 0.02 + state.strength / 100 * 1.2;   // raise/lower amount at the brush centre
 const fracPerDab = () => state.strength / 100 * 0.6;
 
@@ -338,6 +372,50 @@ const T = 128, NT = 32;                     // 32 x 32 tiles cover the 4096 m sq
 const STEPS = [1, 2, 4, 8, 16, 32];
 const terrainGroup = new THREE.Group(); world.add(terrainGroup);
 const terrainMat = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
+// The ground is coloured per pixel, not per vertex, so it stays sharp at any distance:
+//  colMap   the ground's real colours from the game (row 0 = z -2048)
+//  paintMap what you've painted (rgb = the layer's colour, a = how much), 2 m a pixel
+//  layerAtlas the game's own ground textures, tiled every 4 m; each pixel uses the textures whose colour is closest
+//             to the ground there, as a brightness pattern, so the colour stays true and the ground gets its grain back
+// The vertex colour then only carries slope shading (or everything, in "Show changes" and where there's no colour map).
+const TERR = { useTex: { value: 0 }, colMap: { value: null }, paintMap: { value: null }, atlas: { value: null }, grid: { value: 1 }, nLayers: { value: 0 },
+  layerCols: { value: Array.from({ length: 16 }, () => new THREE.Vector3(0.5, 0.5, 0.5)) }, tileM: { value: 4 } };
+terrainMat.onBeforeCompile = sh => {
+  Object.assign(sh.uniforms, TERR);
+  sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vGame;\nvarying float vDist;')
+    .replace('#include <project_vertex>', '#include <project_vertex>\nvGame = position; vDist = -mvPosition.z;');
+  sh.fragmentShader = sh.fragmentShader.replace('#include <common>', `#include <common>
+    varying vec3 vGame; varying float vDist;
+    uniform float useTex; uniform sampler2D colMap; uniform sampler2D paintMap; uniform sampler2D atlas; uniform float grid; uniform int nLayers; uniform vec3 layerCols[16]; uniform float tileM;
+    vec3 toLin(vec3 c) { return pow(max(c, vec3(0.0)), vec3(2.2)); }`)
+    .replace('#include <color_fragment>', `
+    vec2 guv = (vGame.xz + 2048.0) / 4096.0;
+    if (useTex > 0.5 && guv.x >= 0.0 && guv.y >= 0.0 && guv.x <= 1.0 && guv.y <= 1.0) {
+      vec3 base = texture2D(colMap, guv).rgb;
+      vec4 pt = texture2D(paintMap, (vGame.xz + 2048.0) / 2.0 / 2049.0 + 0.5 / 2049.0);
+      base = mix(base, pt.rgb, pt.a);
+      vec3 det = vec3(0.0); float ws = 0.0;
+      vec2 tuv = fract(vGame.xz / tileM);
+      vec2 tuv2 = fract(mat2(0.8, -0.6, 0.6, 0.8) * vGame.xz / (tileM * 3.7));   // a second, turned, larger copy hides the repeat
+      float fade = clamp(1.0 - (vDist - 250.0) / 900.0, 0.0, 1.0);
+      if (fade > 0.0) {
+        for (int i = 0; i < 16; i++) {
+          if (i >= nLayers) break;
+          vec3 d = base - layerCols[i]; float w = exp(-dot(d, d) * 60.0);
+          if (w < 0.02) continue;
+          vec2 cell = vec2(mod(float(i), grid), floor(float(i) / grid));
+          vec3 t = 0.6 * texture2D(atlas, (cell + 0.02 + tuv * 0.96) / grid).rgb + 0.4 * texture2D(atlas, (cell + 0.02 + tuv2 * 0.96) / grid).rgb;
+          det += w * t / max(layerCols[i], vec3(0.04)); ws += w;
+        }
+      }
+      vec3 ratio = ws > 0.0 ? det / ws : vec3(1.0);
+      ratio = mix(vec3(1.0), clamp(ratio, 0.55, 1.6), fade * min(1.0, ws * 2.0));
+      diffuseColor.rgb *= toLin(base * ratio) * vColor;
+    } else {
+      diffuseColor.rgb *= vColor;
+    }`);
+};
+terrainMat.customProgramCacheKey = () => 'wf-terrain';
 const ttiles = [];                          // {mesh, step, dirty}
 const TT = new Map();                       // "tx,tz" -> render tile
 function addRenderTile(tx, tz) { const k = tx + ',' + tz; if (TT.has(k)) return; const t = { tx, tz, mesh: null, step: 0, dirty: true }; ttiles.push(t); TT.set(k, t); }
@@ -346,6 +424,9 @@ for (let tz = 0; tz < NT; tz++) for (let tx = 0; tx < NT; tx++) addRenderTile(tx
 const C = { deep: [0.20, 0.22, 0.20], grass: [0.35, 0.47, 0.22], grass2: [0.46, 0.53, 0.27], dirt: [0.47, 0.40, 0.29], rock: [0.48, 0.47, 0.45], snow: [0.88, 0.89, 0.9] };
 function shade(out, k, h, ny, d, gi, gj) {
   let c;
+  if (TERR.useTex.value && h >= 6 && inMain(gi, gj)) {    // coloured per pixel in the shader: only shade slopes here
+    const sl = 0.82 + 0.18 * Math.min(1, Math.max(0, (ny - 0.6) / 0.4)); out[k] = out[k + 1] = out[k + 2] = sl; return;
+  }
   if (GC && h >= 6 && inMain(gi, gj)) {     // the ground's real colours (from the game's own paint), a little darker on slopes
     const u = Math.min(GCW - 1, Math.max(0, Math.floor(gi / (N - 1) * GCW))), v = Math.min(GCW - 1, Math.max(0, Math.floor(gj / (N - 1) * GCW))), o = (v * GCW + u) * 4;
     const sl = 0.82 + 0.18 * Math.min(1, Math.max(0, (ny - 0.6) / 0.4));
@@ -1318,7 +1399,7 @@ $('wholeBtn').onclick = () => { const L = landBounds(), cx = (L[0] + L[2]) / 2, 
   controls.target.set(cx, 150, -cz); camera.position.set(cx, 150 + sz * 0.88, -cz + sz * 0.64); };
 $('topBtn').onclick = () => { const t = controls.target; camera.position.set(t.x, t.y + Math.max(300, camera.position.distanceTo(t)), t.z + 0.01); };
 $('gridBtn').onclick = toggleGrid;
-$('diffBtn').onclick = () => { state.diff = !state.diff; $('diffBtn').setAttribute('aria-pressed', String(state.diff)); markAllDirty(); };
+$('diffBtn').onclick = () => { state.diff = !state.diff; $('diffBtn').setAttribute('aria-pressed', String(state.diff)); TERR.useTex.value = !state.diff && TERR.colMap.value ? 1 : 0; markAllDirty(); };
 
 // ================================================================ map file
 function mapFile() {
@@ -1539,6 +1620,27 @@ function renderExpandSide(side) {
   const done = document.createElement('button'); done.textContent = 'Done'; done.onclick = () => $('expandBtn').click(); side.append(done);
 }
 
+// ---- the game's ground textures side by side in one picture, for the shader to tile
+async function buildLayerAtlas() {
+  const L = PAINT_LAYERS.slice(0, 16), n = L.length; if (!n) return;
+  const g = Math.ceil(Math.sqrt(n)), S = 128, cv = document.createElement('canvas'); cv.width = cv.height = g * S; const x = cv.getContext('2d');
+  for (let i = 0; i < n; i++) {
+    const cx = (i % g) * S, cy = Math.floor(i / g) * S, c = L[i].color;
+    let ok = false;
+    if (L[i].file) { try { const im = await new Promise((res, rej) => { const q = new Image(); q.onload = () => res(q); q.onerror = rej; q.src = '/cache/ground/' + L[i].file; }); x.drawImage(im, cx, cy, S, S); ok = true; } catch {} }
+    if (!ok) {     // no picture: a soft speckle in the layer's colour
+      x.fillStyle = `rgb(${c.map(v => v * 255 | 0).join(',')})`; x.fillRect(cx, cy, S, S);
+      for (let k = 0; k < 900; k++) { const b = 0.75 + Math.random() * 0.5; x.fillStyle = `rgba(${c.map(v => Math.min(255, v * 255 * b) | 0).join(',')},0.6)`; x.fillRect(cx + Math.random() * S, cy + Math.random() * S, 2, 2); }
+    }
+    // measure the picture's own average so it only adds grain, not a colour shift
+    const d = x.getImageData(cx, cy, S, S).data; let r = 0, gg = 0, b = 0;
+    for (let k = 0; k < d.length; k += 4) { r += d[k]; gg += d[k + 1]; b += d[k + 2]; }
+    const m = S * S * 255; TERR.layerCols.value[i].set(r / m, gg / m, b / m);
+  }
+  const t = new THREE.CanvasTexture(cv); t.flipY = false; t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping; t.anisotropy = 8; t.needsUpdate = true;
+  TERR.atlas.value = t; TERR.grid.value = g; TERR.nLayers.value = n;
+}
+
 // ================================================================ ground paint layers from the cache
 async function loadGround() {
   try { GROUND = await fetch('/cache/ground/index.json').then(r => { if (!r.ok) throw 0; return r.json(); }); } catch { GROUND = null; return; }
@@ -1547,7 +1649,12 @@ async function loadGround() {
     try {
       const im = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = '/cache/ground/' + GROUND.colors; });
       const cv = document.createElement('canvas'); cv.width = im.width; cv.height = im.height; const x = cv.getContext('2d'); x.drawImage(im, 0, 0);
-      GC = x.getImageData(0, 0, im.width, im.height).data; GCW = im.width; markAllDirty();
+      GC = x.getImageData(0, 0, im.width, im.height).data; GCW = im.width;
+      const ct = new THREE.CanvasTexture(cv); ct.flipY = false; ct.anisotropy = 8; ct.needsUpdate = true; TERR.colMap.value = ct;
+      paintTex = new THREE.DataTexture(paintData, PG, PG, THREE.RGBAFormat); paintTex.magFilter = paintTex.minFilter = THREE.LinearFilter; paintTex.needsUpdate = true; TERR.paintMap.value = paintTex;
+      for (let k = 0; k < PG * PG; k++) paintTexel(k);
+      await buildLayerAtlas();
+      TERR.useTex.value = 1; markAllDirty();
     } catch {}
   }
 }
