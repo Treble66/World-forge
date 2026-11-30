@@ -267,7 +267,7 @@ function newDungeon() {
   const used = new Set(D.map(d => d.theme));
   const s = SHRINES.find(x => !used.has(x.id)) || SHRINES[0];
   return { id: 'd' + Date.now().toString(36), name: 'The ' + (s.id === 'vitality' ? 'Guardian Deep' : s.name.replace(/^the /, '') + ' Dungeon'), theme: s.id, tier: 1,
-    shrine: { x: -800 + D.length * 60, z: 120 }, cell: 4, wallHeight: 4, kit: { floor: null, wall: null, pillar: null }, floors: [newFloor()] };
+    shrine: { x: -800 + D.length * 60, z: 120 }, cell: 3.35, wallHeight: 3.23, kit: { floor: null, wall: null, pillar: null }, floors: [newFloor()] };
 }
 const D0 = () => D[cur];
 const F0 = () => D0() && D0().floors[fl];
@@ -286,9 +286,15 @@ $('redoBtn').onclick = () => { const a = redoStack.pop(); if (!a) return; D[a.i]
 // ================================================================ kit: which ruins map pieces build floors, walls and pillars
 // cache/scenery/index.json types: {key: {name, file, tris, size:[x,y,z], count}}
 const RUINS = /(ruin|dungeon|crypt|tomb|temple|shrine|brick|stone_?wall|stone_?floor|tile)/i;
+// game objects that work as building pieces as they are (spawned by the server, seen by everyone, no copying)
+const KIT_PREFABS = { floor: ['Ruins_Elevator_Puzzle_Square', 'Ruins_Elevator_Puzzle_Square_Large_Variant'], wall: ['Ruins_Sliding_Wall_Puzzle_Square'], pillar: ['Ruins_Pillar_Crystal'] };
+// their sizes in the game (x across, y up, z deep), used until the full-detail model has loaded
+const KNOWN_BOX = { Ruins_Elevator_Puzzle_Square: [3.35, 0.88, 3.23], Ruins_Elevator_Puzzle_Square_Large_Variant: [3.35, 0.88, 3.23], Ruins_Sliding_Wall_Puzzle_Square: [3.35, 3.23, 0.88], Ruins_Pillar_Crystal: [1.27, 4.29, 1.1] };
+const isPrefabKit = k => typeof k === 'string' && k.startsWith('prefab:');
+const kitPrefab = k => k.slice(7);
 function kitCandidates(role) {
-  if (!SC) return [];
-  const out = [];
+  const out = KIT_PREFABS[role].filter(n => PREFABS[n] != null).map(n => ({ key: 'prefab:' + n, game: true, t: { name: n, size: KNOWN_BOX[n] || [1, 1, 1], count: 1 }, score: 100 }));
+  if (!SC) return out;
   for (const [k, t] of Object.entries(SC.types)) {
     const [x, y, z] = t.size, lo = Math.min(x, z), hi = Math.max(x, z);
     let score = 0;
@@ -299,12 +305,12 @@ function kitCandidates(role) {
     if (RUINS.test(t.name)) score += 4;
     out.push({ key: k, t, score: score + Math.min(1, t.count / 40) });
   }
-  return out.sort((a, b) => b.score - a.score || b.t.count - a.t.count).slice(0, 80);
+  return out.sort((a, b) => b.score - a.score || b.t.count - a.t.count).slice(0, 80);   // game objects first (score 100)
 }
 function autoKit(d) {
-  for (const role of ['floor', 'wall', 'pillar']) if (!d.kit[role] || (SC && !SC.types[d.kit[role]])) { const c = kitCandidates(role)[0]; d.kit[role] = c ? c.key : null; }
+  for (const role of ['floor', 'wall', 'pillar']) if (!d.kit[role] || (!isPrefabKit(d.kit[role]) && (!SC || !SC.types[d.kit[role]])) || (isPrefabKit(d.kit[role]) && PREFABS[kitPrefab(d.kit[role])] == null)) { const c = kitCandidates(role)[0]; d.kit[role] = c ? c.key : null; }
 }
-const pieceName = k => SC && SC.types[k] ? SC.types[k].name.replace(/^Joined Mesh for /i, '').replace(/_/g, ' ') : 'Plain stone (no map piece)';
+const pieceName = k => isPrefabKit(k) ? prettyName(kitPrefab(k)) + ' (game object)' : SC && SC.types[k] ? SC.types[k].name.replace(/^Joined Mesh for /i, '').replace(/_/g, ' ') : 'Plain stone (no map piece)';
 // a map file names a piece by the name + position of one already in the world; the mods clone it
 function exampleOf(k) { if (!SC) return null; const it = SC.instances.find(i => i.type === k); return it ? { name: it.name, pos: it.pos.map(v => +v.toFixed(2)) } : null; }
 
@@ -323,7 +329,7 @@ function loadGLB(url) {
   }
   return e;
 }
-const kitGLB = k => k && SC && SC.types[k] ? loadGLB('/cache/scenery/types/' + encodeURIComponent(SC.types[k].file)) : null;
+const kitGLB = k => isPrefabKit(k) ? prefabGLBe(kitPrefab(k)) : k && SC && SC.types[k] ? loadGLB('/cache/scenery/types/' + encodeURIComponent(SC.types[k].file)) : null;
 const prefabGLBe = n => PIDX && PIDX[n] ? loadGLB('/cache/prefabs/' + encodeURIComponent(PIDX[n])) : null;
 const guardGLB = gk => GUARD[gk] ? loadGLB('guardians/' + GUARD[gk].file) : null;
 
@@ -356,13 +362,19 @@ const yawQ = deg => new THREE.Quaternion().setFromAxisAngle(Y_AXIS, THREE.MathUt
 //   wall:  length along the edge and height stretch, keeps its thickness, bottom at the floor
 //   pillar: height stretches, keeps its width
 function fitPiece(box, role, target) {
-  // box: piece's own bounding box. target: {cx, cz, y, len, h, yaw, ceiling}
+  // box: piece's own bounding box. target: {cx, cz, y, len, h, yaw, ceiling, uniform}
   const sz = box.getSize(new THREE.Vector3()), c = box.getCenter(new THREE.Vector3());
   let yaw = target.yaw || 0; const s = new THREE.Vector3(1, 1, 1);
   const alongX = sz.x >= sz.z;
+  if (target.uniform) {   // game objects only scale evenly: match the square, keep their own proportions
+    if (!alongX && role === 'wall') yaw += 90;
+    const k = role === 'floor' ? target.len / Math.max(0.01, Math.max(sz.x, sz.z)) : role === 'wall' ? target.len / Math.max(0.01, Math.max(sz.x, sz.z)) : 1;
+    s.setScalar(k);
+  } else {
   if (role === 'floor') { s.x = target.len / Math.max(0.01, sz.x); s.z = target.len / Math.max(0.01, sz.z); }
   if (role === 'wall') { if (!alongX) yaw += 90; const L = alongX ? sz.x : sz.z; if (alongX) s.x = target.len / Math.max(0.01, L); else s.z = target.len / Math.max(0.01, L); s.y = target.h / Math.max(0.01, sz.y); }
   if (role === 'pillar') { s.y = target.h / Math.max(0.01, sz.y); }
+  }
   const q = yawQ(yaw);
   if (target.ceiling) q.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI));
   // the anchor in the piece's own space: floor -> top middle, others -> bottom middle
@@ -377,7 +389,12 @@ function buildDungeon(d, onlyFloor = -1) {
   const pieces = [];     // {role, kit, pos, q, s, floor}
   const things = [];     // {t, pos, yaw, floor}
   const boxes = {};
-  for (const role of ['floor', 'wall', 'pillar']) { const e = kitGLB(d.kit[role]); boxes[role] = e && e.state === 'ok' ? e.box : null; }
+  const uni = {};
+  for (const role of ['floor', 'wall', 'pillar']) {
+    const k = d.kit[role], e = kitGLB(k); uni[role] = isPrefabKit(k);
+    boxes[role] = e && e.state === 'ok' ? e.box : null;
+    if (!boxes[role] && uni[role] && KNOWN_BOX[kitPrefab(k)]) { const [x, y, z] = KNOWN_BOX[kitPrefab(k)]; boxes[role] = new THREE.Box3(new THREE.Vector3(-x / 2, role === 'floor' ? -y : 0, -z / 2), new THREE.Vector3(x / 2, role === 'floor' ? 0 : y, z / 2)); }
+  }
   const fallback = { floor: new THREE.Box3(new THREE.Vector3(-0.5, -0.25, -0.5), new THREE.Vector3(0.5, 0, 0.5)), wall: new THREE.Box3(new THREE.Vector3(-0.5, 0, -0.25), new THREE.Vector3(0.5, 1, 0.25)), pillar: new THREE.Box3(new THREE.Vector3(-0.35, 0, -0.35), new THREE.Vector3(0.35, 1, 0.35)) };
   d.floors.forEach((f, n) => {
     if (onlyFloor >= 0 && n !== onlyFloor) return;
@@ -387,21 +404,21 @@ function buildDungeon(d, onlyFloor = -1) {
     const corner = (i, j, dir) => { const c = corners.get(key(i, j)) || { h: 0, v: 0, n: 0 }; c[dir] = 1; c.n++; corners.set(key(i, j), c); };
     for (const k of cells) {
       const [i, j] = k.split(',').map(Number);
-      pieces.push({ role: 'floor', floor: n, ...fitPiece(boxes.floor || fallback.floor, 'floor', { cx: gx(i) + C / 2, cz: gz(j) + C / 2, y, len: C }) });
-      if (state.ceiling || onlyFloor < 0) pieces.push({ role: 'floor', ceiling: true, floor: n, ...fitPiece(boxes.floor || fallback.floor, 'floor', { cx: gx(i) + C / 2, cz: gz(j) + C / 2, y: y + WH, len: C, ceiling: true }) });
+      pieces.push({ role: 'floor', floor: n, ...fitPiece(boxes.floor || fallback.floor, 'floor', { cx: gx(i) + C / 2, cz: gz(j) + C / 2, y, len: C, uniform: uni.floor }) });
+      if (onlyFloor < 0 ? d.ceiling : state.ceiling) pieces.push({ role: 'floor', ceiling: true, floor: n, ...fitPiece(boxes.floor || fallback.floor, 'floor', { cx: gx(i) + C / 2, cz: gz(j) + C / 2, y: y + WH, len: C, ceiling: true, uniform: uni.floor }) });
       // walls on the four sides that face an empty square, unless that side is a doorway
       for (const [di, dj, side, yaw] of [[0, -1, 'N', 0], [0, 1, 'S', 0], [-1, 0, 'W', 90], [1, 0, 'E', 90]]) {
         if (cells.has(key(i + di, j + dj))) continue;
         if (doors.has(edgeKey(i, j, side))) continue;
         const ex = side === 'W' ? gx(i) : side === 'E' ? gx(i + 1) : gx(i) + C / 2;
         const ez = side === 'N' ? gz(j) : side === 'S' ? gz(j + 1) : gz(j) + C / 2;
-        pieces.push({ role: 'wall', floor: n, ...fitPiece(boxes.wall || fallback.wall, 'wall', { cx: ex, cz: ez, y, len: C, h: WH, yaw }) });
+        pieces.push({ role: 'wall', floor: n, ...fitPiece(boxes.wall || fallback.wall, 'wall', { cx: ex, cz: ez, y, len: C, h: WH, yaw, uniform: uni.wall }) });
         if (side === 'N') { corner(i, j, 'h'); corner(i + 1, j, 'h'); } if (side === 'S') { corner(i, j + 1, 'h'); corner(i + 1, j + 1, 'h'); }
         if (side === 'W') { corner(i, j, 'v'); corner(i, j + 1, 'v'); } if (side === 'E') { corner(i + 1, j, 'v'); corner(i + 1, j + 1, 'v'); }
       }
     }
     // pillars where walls turn a corner or end at a doorway (not along straight runs)
-    for (const [k, c] of corners) if ((c.h && c.v) || c.n === 1) { const [i, j] = k.split(',').map(Number); pieces.push({ role: 'pillar', floor: n, ...fitPiece(boxes.pillar || fallback.pillar, 'pillar', { cx: gx(i), cz: gz(j), y, h: WH * 1.04 }) }); }
+    for (const [k, c] of corners) if ((c.h && c.v) || c.n === 1) { const [i, j] = k.split(',').map(Number); pieces.push({ role: 'pillar', floor: n, ...fitPiece(boxes.pillar || fallback.pillar, 'pillar', { cx: gx(i), cz: gz(j), y, h: WH * 1.04, uniform: uni.pillar }) }); }
     for (const t of f.things) things.push({ t, floor: n, pos: new THREE.Vector3(gx(t.x), y + (t.kind === 'guardian' && t.name.startsWith('observer') ? 1.2 : 0), gz(t.z)), yaw: t.yaw || 0 });
   });
   return { pieces, things };
@@ -414,7 +431,13 @@ function exportDungeon(d) {
   const scenery = [], objects = [], creatures = [], links = [], blessings = [];
   const missing = [];
   for (const p of pieces) {
-    const k = d.kit[p.role]; const ex = k ? exampleOf(k) : null;
+    const k = d.kit[p.role];
+    if (isPrefabKit(k)) {   // a game object: the server spawns it like any other thing
+      const n = kitPrefab(k), e = new THREE.Euler().setFromQuaternion(p.q, 'YXZ');
+      objects.push({ prefab: n, hash: PREFABS[n], pos: p.pos.toArray().map(r2), ground: false, dy: 0, yaw: +THREE.MathUtils.radToDeg(e.y).toFixed(2), rot: [p.q.x, p.q.y, p.q.z, p.q.w].map(r5), scale: +p.s.x.toFixed(4), role: p.ceiling ? 'ceiling' : p.role, floor: p.floor });
+      continue;
+    }
+    const ex = k ? exampleOf(k) : null;
     if (!ex) { missing.push(p.role); continue; }
     scenery.push({ name: SC.types[k].name, type: k, pos: p.pos.toArray().map(r2), rot: [p.q.x, p.q.y, p.q.z, p.q.w].map(r5), scale: p.s.toArray().map(v => +v.toFixed(4)), copyOf: ex, role: p.role, floor: p.floor });
   }
@@ -442,7 +465,7 @@ function exportDungeon(d) {
   return {
     id: d.id, name: d.name, theme: d.theme, tier: d.tier, colour: s.hex, buff: s.buff,
     shrine: { x: sh.x, z: sh.z, ground: true, prefab: 'Cave_Surface_Teleporter_Ruins', hash: PREFABS.Cave_Surface_Teleporter_Ruins, key: d.tier === 2 ? 'Trial Key' : d.tier === 3 ? 'Hebios Key' : null },
-    depth: DEPTH, floorStep: FLOOR_STEP, cell: d.cell, wallHeight: d.wallHeight, kit: d.kit,
+    depth: DEPTH, floorStep: FLOOR_STEP, cell: d.cell, wallHeight: d.wallHeight, kit: d.kit, ceiling: !!d.ceiling,
     floors: d.floors,                                   // what this editor reads back
     build: { scenery, objects, creatures, links, blessings },   // what the mods spawn
     _missing: [...new Set(missing)],
@@ -657,7 +680,9 @@ function rebuild3D() {
     const list = pieces.filter(p => p.role === role && (state.ceiling || !p.ceiling));
     if (!list.length) continue;
     const mats = list.map(p => new THREE.Matrix4().compose(p.pos, p.q, p.s));
-    built.add(instancesOf(kitGLB(d.kit[role]), mats, plainMat[role], fallbacks[role]));
+    const k = d.kit[role]; let fb = fallbacks[role];
+    if (isPrefabKit(k) && KNOWN_BOX[kitPrefab(k)]) { const [x, y, z] = KNOWN_BOX[kitPrefab(k)]; fb = new THREE.Box3(new THREE.Vector3(-x / 2, role === 'floor' ? -y : 0, -z / 2), new THREE.Vector3(x / 2, role === 'floor' ? 0 : y, z / 2)); }
+    built.add(instancesOf(kitGLB(k), mats, plainMat[role], fb));
   }
   const col = new THREE.Color(shrineOf(d).hex);
   for (const { t, pos, yaw } of things) {
@@ -669,7 +694,7 @@ function rebuild3D() {
     if (t.kind === 'special') { const l = new THREE.PointLight(col, 1.2, 10); l.position.set(pos.x, pos.y + 1.6, pos.z); built.add(l); }
     if (state.sel === t.id) { const bh = new THREE.BoxHelper(holder, 0xffd166); built.add(bh); }
   }
-  $('v3Info').textContent = `${pieces.length} pieces · ${things.length} things` + (d.kit.floor && SC ? '' : ' · plain stone (no ruins pieces found)');
+  $('v3Info').textContent = `${pieces.length} pieces · ${things.length} things` + (d.kit.floor ? '' : ' · plain stone (pick building pieces on the right)');
 }
 let camFloor = -999, camDungeon = null;
 function aimCamera(force) {
@@ -799,13 +824,15 @@ function renderSide() {
   const two2 = document.createElement('div'); two2.className = 'two';
   two2.append(field('Square size (m)', inp('number', d.cell, v => edit(() => d.cell = Math.max(2, Math.min(10, v))), { step: 0.5 })), field('Wall height (m)', inp('number', d.wallHeight, v => edit(() => d.wallHeight = Math.max(2, Math.min(12, v))), { step: 0.5 })));
   side.append(two2);
+  const cl = document.createElement('label'); cl.className = 'inline'; const cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = !!d.ceiling; cb.id = 'dCeil';
+  cb.onchange = () => edit(() => d.ceiling = cb.checked); cl.append(cb, document.createTextNode('Build a ceiling (doubles the pieces)')); side.append(cl);
   const kh = document.createElement('h2'); kh.textContent = 'Building pieces'; side.append(kh);
   const kn = document.createElement('div'); kn.className = 'note';
-  kn.textContent = SC ? 'Pieces of the game world, cloned by the mods and stretched to fit. Ruins pieces are listed first.' : 'Your cache has no map pieces yet, so this shows plain stone. Run build_cache.py so the dungeon can use the game\'s ruins.';
+  kn.textContent = 'Game objects are the game\'s own ruins slabs, walls and pillars: the server spawns them as they are, so everyone sees them, and they keep their own shape (the square size matches the slab). Map pieces are copies of the world\'s scenery, stretched to fit, and need the client mod.';
   side.append(kn);
   for (const [role, label] of [['floor', 'Floor (and ceiling)'], ['wall', 'Walls'], ['pillar', 'Corners']]) {
-    const list = kitCandidates(role); const opts = list.map(c => [c.key, `${c.t.name.replace(/^Joined Mesh for /i, '').replace(/_/g, ' ')} · ${c.t.size.map(v => v.toFixed(1)).join('×')} m`]);
-    if (d.kit[role] && !list.find(c => c.key === d.kit[role]) && SC && SC.types[d.kit[role]]) opts.unshift([d.kit[role], pieceName(d.kit[role])]);
+    const list = kitCandidates(role); const opts = list.map(c => [c.key, (c.game ? 'Game object: ' : 'Map piece: ') + `${c.t.name.replace(/^Joined Mesh for /i, '').replace(/_/g, ' ')} · ${c.t.size.map(v => v.toFixed(1)).join('×')} m`]);
+    if (d.kit[role] && !list.find(c => c.key === d.kit[role]) && (isPrefabKit(d.kit[role]) || (SC && SC.types[d.kit[role]]))) opts.unshift([d.kit[role], pieceName(d.kit[role])]);
     opts.push(['', 'Plain stone (no map piece)']);
     const s2 = sel(opts, d.kit[role] || '', v => edit(() => d.kit[role] = v || null)); s2.id = 'kit_' + role; side.append(field(label, s2));
   }
@@ -821,7 +848,7 @@ function updateStats() {
   const box = $('stats'); box.textContent = ''; const d = D0();
   const add = (k, v) => { const s = document.createElement('span'); const b = document.createElement('b'); b.textContent = v; s.append(k + ' ', b); box.append(s); };
   add('Dungeons', D.length);
-  if (d) { const ex = exportDungeon(JSON.parse(JSON.stringify(d))); add('Pieces', ex.build.scenery.length); add('Things', ex.build.objects.length); add('Guardians', ex.build.creatures.length); add('Links', ex.build.links.length);
+  if (d) { const ex = exportDungeon(JSON.parse(JSON.stringify(d))); const bp = ex.build.objects.filter(o => o.role).length; add('Building pieces', ex.build.scenery.length + bp); add('Things', ex.build.objects.length - bp); add('Guardians', ex.build.creatures.length); add('Links', ex.build.links.length);
     const warn = []; if (!d.floors.some(f => f.things.some(t => t.name === 'entry'))) warn.push('no way in'); if (!d.floors.some(f => f.things.some(t => t.name === 'blessing'))) warn.push('no blessing altar'); if (!d.floors.some(f => f.things.some(t => t.name === 'exit'))) warn.push('no way out');
     if (ex._missing.length) warn.push('plain stone for ' + ex._missing.join(', ') + ' (pick map pieces so the mods can build them)');
     if (warn.length) add('Missing', warn.join(' · ')); }
@@ -847,7 +874,7 @@ async function openMap(name) {
     if (m.format !== 'worldforge-map') throw new Error('not a WorldForge map');
     MAP = m; MAPNAME = name;
     D = (m.dungeons || []).map(x => ({ id: x.id, name: x.name, theme: x.theme, tier: x.tier || 1, shrine: { x: x.shrine?.x ?? 0, z: x.shrine?.z ?? 0 }, cell: x.cell || 4, wallHeight: x.wallHeight || 4,
-      kit: x.kit || { floor: null, wall: null, pillar: null }, floors: (x.floors || [newFloor()]).map(f => ({ cells: f.cells || [], doors: f.doors || [], things: (f.things || []).map(t => ({ ...t, id: uid++ })) })) }));
+      kit: x.kit || { floor: null, wall: null, pillar: null }, ceiling: !!x.ceiling, floors: (x.floors || [newFloor()]).map(f => ({ cells: f.cells || [], doors: f.doors || [], things: (f.things || []).map(t => ({ ...t, id: uid++ })) })) }));
     D.forEach(autoKit);
     cur = D.length ? 0 : -1; fl = 0; undoStack = []; redoStack = []; dirty = false; syncUndo();
     history.replaceState(null, '', '?map=' + encodeURIComponent(name));

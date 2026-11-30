@@ -6,7 +6,7 @@ The full-detail version of the WorldForge editor. It reads **your own copy of A 
 - The world's buildings, trees, rocks and cliffs with their real textures, switching between three detail levels as you move closer.
 - A 3D preview of anything before you place it.
 - Maps save straight into the `maps` folder.
-- **Dungeons** (the "Dungeons…" button, or open `/dungeon.html`): build shrine dungeons under the map. Draw rooms on a grid, stamp ready-made theme rooms for each shrine, open doorways, place game pieces and guardians, link floors with stairs, and see it in 3D from inside. Walls, floors and corners are copies of the ruins pieces from your cache, stretched to fit. Each dungeon sits 120 m below its shrine and is saved into the map file's `dungeons` section.
+- **Dungeons** (the "Dungeons…" button, or open `/dungeon.html`): build shrine dungeons under the map. Draw rooms on a grid, stamp ready-made theme rooms for each shrine, open doorways, place game pieces and guardians, link floors with stairs, and see it in 3D from inside. Walls, floors and corners are the game's own ruins objects (the ruins floor slab, sliding wall block and crystal pillar), which the server spawns as they are so everyone sees them; or, if you pick them instead, copies of the world's map pieces stretched to fit (those need the client mod). Each dungeon sits 120 m below its shrine and is saved into the map file's `dungeons` section.
 
 If you can't get this running, the web version at https://treble66.github.io/world-forge/ does the same editing with a lighter view of the world.
 
@@ -50,7 +50,7 @@ WorldForge only listens on your own computer (127.0.0.1). Fan-made, not affiliat
 Each entry in `dungeons` keeps what the dungeon maker needs to reopen it (`floors`: squares, doorways and things) and what the mods build (`build`):
 
 - `scenery`: copies of map pieces (`copyOf` names the piece to clone), with position, rotation and scale in game coordinates. `role` is floor, wall or pillar; ceilings are floors turned upside down.
-- `objects`: game prefabs to spawn, as in the map's own `objects` list.
+- `objects`: game prefabs to spawn, as in the map's own `objects` list. Building pieces made of game objects are here too, with `role` (floor, wall, pillar, ceiling), a full `rot` quaternion and an even `scale`.
 - `creatures`: guardians (`model` observer, roller or boss, plus `variant`), for the server mod to spawn once they have a brain.
 - `links`: teleports. `enter` goes from the shrine on the surface (`y` null means on the ground) to the entry hall, `leave` goes back, `down`/`up` join stairs between floors.
 - `blessings`: where the blessing altar is and which shrine's buff it gives.
