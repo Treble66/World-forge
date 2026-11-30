@@ -536,6 +536,7 @@ function resize() {
   if (canvas.width !== Math.floor(w * pr) || canvas.height !== Math.floor(h * pr)) { renderer.setSize(w, h, false); camera.aspect = w / Math.max(1, h); camera.updateProjectionMatrix(); }
 }
 function loop() {
+  { const now = performance.now(); flyStep((now - (loop.prevFly || now)) / 1000); loop.prevFly = now; }
   resize(); controls.update();
   { const d = camera.position.distanceTo(controls.target); scene.fog.near = Math.max(1200, d * 1.4); scene.fog.far = scene.fog.near + 3500 + d; }
   const px = 2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) / Math.max(1, canvas.clientHeight);
@@ -543,6 +544,35 @@ function loop() {
   renderer.render(scene, camera);
   thumbTick();
   requestAnimationFrame(loop);
+}
+// ---- WASD / arrow keys fly the view across the map (Q/E down/up, Shift faster); the view keeps following the ground
+const held = new Set();
+const MOVE_KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'ShiftLeft', 'ShiftRight']);
+const typing = e => e.target && e.target.matches && e.target.matches('input, textarea, select');
+document.addEventListener('keydown', e => { if (MOVE_KEYS.has(e.code) && !typing(e) && !e.ctrlKey && !e.metaKey && !e.altKey) { held.add(e.code); if (e.code.startsWith('Arrow')) e.preventDefault(); } });
+document.addEventListener('keyup', e => held.delete(e.code));
+window.addEventListener('blur', () => held.clear());
+function flyStep(dt) {
+  if (!held.size || !H) return;
+  const k = c => held.has(c) ? 1 : 0;
+  const fwd = k('KeyW') + k('ArrowUp') - k('KeyS') - k('ArrowDown');
+  const side = k('KeyD') + k('ArrowRight') - k('KeyA') - k('ArrowLeft');
+  const up = k('KeyE') - k('KeyQ');
+  if (!fwd && !side && !up) return;
+  const dist = camera.position.distanceTo(controls.target);
+  const speed = Math.max(8, dist * 0.9) * (held.has('ShiftLeft') || held.has('ShiftRight') ? 3 : 1) * Math.min(dt, 0.1);
+  const dir = new THREE.Vector3(); camera.getWorldDirection(dir); dir.y = 0;
+  if (dir.lengthSq() < 1e-6) dir.set(0, 0, -1); dir.normalize();
+  const right = new THREE.Vector3(-dir.z, 0, dir.x);
+  const move = dir.multiplyScalar(fwd * speed).add(right.multiplyScalar(side * speed));
+  move.y = up * speed * 0.6;
+  const t = controls.target.clone().add(move);
+  t.x = Math.min(2048, Math.max(-2048, t.x)); t.z = Math.min(2048, Math.max(-2048, t.z));
+  const ground = heightAt(H, t.x, -t.z);                       // view z -> game z
+  if (!up) t.y = ground;                                        // glide over hills
+  else t.y = Math.max(ground, t.y);
+  camera.position.add(t.clone().sub(controls.target));
+  controls.target.copy(t);
 }
 function goTo(x, z, dist = 420) {
   const y = heightAt(H, x, z);
@@ -832,9 +862,9 @@ function renderObjList() {
 
 // ================================================================ tools
 const NOTES = {
-  view: 'Drag to turn, right-drag to slide, scroll to zoom.',
-  raise: 'Drag on the map to build up ground. Right-drag moves the view.',
-  lower: 'Drag on the map to dig down. Right-drag moves the view.',
+  view: 'Drag to turn, right-drag to slide, scroll to zoom. WASD or arrow keys fly around (Q/E down/up, Shift faster).',
+  raise: 'Drag on the map to build up ground. Right-drag or WASD moves the view.',
+  lower: 'Drag on the map to dig down. Right-drag or WASD moves the view.',
   flatten: 'Drag to level ground to the height where you started.',
   smooth: 'Drag to soften bumps and sharp edges.',
   select: 'Click a pin to edit it, drag a pin to move it. Pick something on the left to place it.',

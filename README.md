@@ -9,6 +9,7 @@ There's also **[WorldForge Desktop](desktop/)**: the full-detail version that re
 ## Using the editor
 
 - **Raise, Lower, Flatten, Smooth**: drag on the map with the left mouse button. Right-drag moves the view, scroll zooms.
+- **Moving around**: WASD or the arrow keys fly across the map, Q/E go down/up, hold Shift to go faster.
 - **Objects**: pick a spawner, a creature or any spawnable thing on the left, then click the map. Drag a pin to move it; click it to turn, resize or set what a spawner spawns. You can also paste a [String Forge](https://treble66.github.io/string-forge/) spawn string to place that exact item.
 - **Show changes** tints raised ground orange and lowered ground blue. **Chunk grid** shows the game's 64 m chunks. **Buildings & trees** shows the world's own scenery as low-detail models.
 - Placed things show as their real models (from String Forge), with a pin above them.
