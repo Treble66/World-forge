@@ -363,24 +363,40 @@ const yawQ = deg => new THREE.Quaternion().setFromAxisAngle(Y_AXIS, THREE.MathUt
 //   pillar: height stretches, keeps its width
 function fitPiece(box, role, target) {
   // box: piece's own bounding box. target: {cx, cz, y, len, h, yaw, ceiling, uniform}
-  const sz = box.getSize(new THREE.Vector3()), c = box.getCenter(new THREE.Vector3());
-  let yaw = target.yaw || 0; const s = new THREE.Vector3(1, 1, 1);
-  const alongX = sz.x >= sz.z;
+  // 1) stand the piece the right way up from its shape: floors lie on their thin side, walls stand on edge, pillars stand tall
+  const sz0 = box.getSize(new THREE.Vector3()).toArray();
+  const thin = sz0.indexOf(Math.min(...sz0)), tall = sz0.indexOf(Math.max(...sz0));
+  const qb = new THREE.Quaternion();
+  const rx = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI / 2), rz = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), Math.PI / 2);
+  if (role === 'floor') { if (thin === 0) qb.copy(rz); else if (thin === 2) qb.copy(rx); }
+  if (role === 'wall') { if (thin === 1) qb.copy(rx); }
+  if (role === 'pillar') { if (tall === 0) qb.copy(rz); else if (tall === 2) qb.copy(rx); }
+  // the piece's size once stood up, and which of its own axes ends up along x, y, z
+  const axisOf = [0, 1, 2].map(a => { const v = new THREE.Vector3(); v.setComponent(a, 1); v.applyQuaternion(qb); return [Math.abs(v.x), Math.abs(v.y), Math.abs(v.z)].indexOf(Math.max(Math.abs(v.x), Math.abs(v.y), Math.abs(v.z))); });
+  const sz = [0, 0, 0]; axisOf.forEach((w, a) => sz[w] = sz0[a]);
+  // 2) how much to stretch, measured in the stood-up frame
+  let yaw = target.yaw || 0; const s = [1, 1, 1];
+  const alongX = sz[0] >= sz[2];
+  if (role === 'wall' && !alongX) yaw += 90;
+  const L = Math.max(0.01, role === 'wall' ? Math.max(sz[0], sz[2]) : 0);
   if (target.uniform) {   // game objects only scale evenly: match the square, keep their own proportions
-    if (!alongX && role === 'wall') yaw += 90;
-    const k = role === 'floor' ? target.len / Math.max(0.01, Math.max(sz.x, sz.z)) : role === 'wall' ? target.len / Math.max(0.01, Math.max(sz.x, sz.z)) : 1;
-    s.setScalar(k);
+    const k = role === 'floor' ? target.len / Math.max(0.01, Math.max(sz[0], sz[2])) : role === 'wall' ? target.len / L : 1;
+    s[0] = s[1] = s[2] = k;
   } else {
-  if (role === 'floor') { s.x = target.len / Math.max(0.01, sz.x); s.z = target.len / Math.max(0.01, sz.z); }
-  if (role === 'wall') { if (!alongX) yaw += 90; const L = alongX ? sz.x : sz.z; if (alongX) s.x = target.len / Math.max(0.01, L); else s.z = target.len / Math.max(0.01, L); s.y = target.h / Math.max(0.01, sz.y); }
-  if (role === 'pillar') { s.y = target.h / Math.max(0.01, sz.y); }
+    if (role === 'floor') { s[0] = target.len / Math.max(0.01, sz[0]); s[2] = target.len / Math.max(0.01, sz[2]); }
+    if (role === 'wall') { if (alongX) s[0] = target.len / L; else s[2] = target.len / L; s[1] = target.h / Math.max(0.01, sz[1]); }
+    if (role === 'pillar') s[1] = target.h / Math.max(0.01, sz[1]);
   }
+  const sl = new THREE.Vector3(); axisOf.forEach((w, a) => sl.setComponent(a, s[w]));   // back to the piece's own axes
+  // 3) final turn, then slide it so its top (floors) or bottom (the rest) sits on the target, centred on it
   const q = yawQ(yaw);
   if (target.ceiling) q.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI));
-  // the anchor in the piece's own space: floor -> top middle, others -> bottom middle
-  const anchor = new THREE.Vector3(c.x, role === 'floor' ? box.max.y : box.min.y, c.z).multiply(s).applyQuaternion(q);
-  const pos = new THREE.Vector3(target.cx, target.y, target.cz).sub(anchor);
-  return { pos, q, s };
+  q.multiply(qb);
+  const M = new THREE.Matrix4().compose(new THREE.Vector3(), q, sl);
+  const b2 = box.clone().applyMatrix4(M), c2 = b2.getCenter(new THREE.Vector3());
+  const ay = role === 'floor' ? (target.ceiling ? b2.min.y : b2.max.y) : b2.min.y;
+  const pos = new THREE.Vector3(target.cx - c2.x, target.y - ay, target.cz - c2.z);
+  return { pos, q, s: sl };
 }
 const floorY = (d, n) => DEPTH - n * FLOOR_STEP;
 // all of a dungeon's pieces in game coordinates
