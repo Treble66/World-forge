@@ -106,6 +106,7 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
 .preview { position: relative; border-radius: 8px; overflow: hidden; background: var(--stage); }
 .preview canvas { display: block; width: 100%; height: auto; aspect-ratio: 16 / 10; }
 .pv-name { position: absolute; left: 8px; bottom: 6px; color: var(--stage-ink); font-size: 12px; text-shadow: 0 1px 2px #0008; }
+#pieceCat { width: 100%; margin-bottom: 4px; }
 .chips { display: flex; gap: 4px; flex-wrap: wrap; }
 .chips button { padding: 3px 9px; font-size: 12px; border-radius: 999px; }
 .chips button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
@@ -1069,15 +1070,47 @@ function thumbTick() {
     TH.imgs[name] = new Set();
   }
 }
+// map pieces sorted into categories by their names (first match wins)
+const PIECE_CATS = [
+  ['Trees', /(^|[^a-z])(tree|trunk|stump|log|branch|canopy|oak|birch|ash|walnut|redwood|pine|woodcut)/i],
+  ['Bushes & plants', /(bush|fern|plant|flower|lotus|lily|vine|shrub|hedge|moss|mushroom|undergrowth|reed|cattail|foliage|leaves|leaf|grass|crop|berry)/i],
+  ['Rocks & cliffs', /(rock|stone|boulder|cliff|crag|slate|pebble|spire|terrain_|arch|slope|overhang|outcrop|mountain|crystal|(^|[^a-z])ore|mineral|coal)/i],
+  ['Buildings', /(building|house|hall|tavern|shop|smithy|forge|tower|hut|cabin|shack|roof|wall|floor|door|window|chimney|stair|step|platform|deck|beam|pillar|column|frame|town)/i],
+  ['Bridges, fences & paths', /(bridge|fence|rail|gate|path|road|plank|walkway|ladder|scaffold|post|rope)/i],
+  ['Furniture & props', /(table|chair|bench|stool|shelf|crate|barrel|box|chest|cart|wagon|bucket|pot|sack|bag|basket|anvil|workbench|bed|rug|carpet|banner|flag|sign|board|lantern|lamp|torch|candle|well|statue|sculpture|bell|clock|tool|weapon|rack|stand|mannequin)/i],
+  ['Ruins & dungeons', /(ruin|dungeon|cave|shrine|altar|tomb|crypt|trial|portal|gateway|totem|glyph|rune|hebios)/i],
+  ['Water', /(water|river|pond|lake|waterfall|fountain|stream)/i],
+];
+function pieceCategory(name) {
+  const n = (name || '').replace(/^Joined Mesh for /i, '');
+  if (/(sitting|seat|bench|chest|crate|barrel)/i.test(n)) return 'Furniture & props';
+  for (const [c, rx] of PIECE_CATS) if (rx.test(n)) return c;
+  return 'Other';
+}
+const pieceCatOrder = [...PIECE_CATS.map(c => c[0]), 'Other'];
 function renderSceneryTypes(box) {
   const q = $('prefabSearch').value.trim().toLowerCase().replace(/\s+/g, '_');
-  const keys = Object.keys(SC.types).filter(k => !q || SC.types[k].name.toLowerCase().includes(q))
-    .sort((a, b) => SC.types[a].name.localeCompare(SC.types[b].name) || SC.types[b].count - SC.types[a].count);
-  const seen = {};
+  const all = Object.keys(SC.types);
+  // category picker (counts per category)
+  const counts = {}; for (const k of all) { const c = pieceCategory(SC.types[k].name); counts[c] = (counts[c] || 0) + 1; }
+  const sel = document.createElement('select'); sel.id = 'pieceCat'; sel.setAttribute('aria-label', 'Category');
+  const add = (v, t) => { const o = document.createElement('option'); o.value = v; o.textContent = t; sel.append(o); };
+  add('', `All categories (${all.length})`);
+  for (const c of pieceCatOrder) if (counts[c]) add(c, `${c} (${counts[c]})`);
+  sel.value = state.pieceCat && counts[state.pieceCat] ? state.pieceCat : '';
+  sel.onchange = () => { state.pieceCat = sel.value; renderPrefabs(); };
+  $('prefabSearch').placeholder = `Search ${all.length} map pieces`;
+  box.append(sel);
+  const keys = all.filter(k => (!q || SC.types[k].name.toLowerCase().includes(q)) && (!sel.value || pieceCategory(SC.types[k].name) === sel.value))
+    .sort((a, b) => pieceCatOrder.indexOf(pieceCategory(SC.types[a].name)) - pieceCatOrder.indexOf(pieceCategory(SC.types[b].name))
+      || SC.types[a].name.localeCompare(SC.types[b].name) || SC.types[b].count - SC.types[a].count);
+  const seen = {}; let lastCat = null;
   for (const k of keys.slice(0, 300)) {
+    const cat = pieceCategory(SC.types[k].name);
+    if (!sel.value && cat !== lastCat) { const h = document.createElement('div'); h.className = 'label'; h.style.padding = '8px 6px 2px'; h.textContent = cat; box.append(h); lastCat = cat; }
     const t = SC.types[k]; seen[t.name] = (seen[t.name] || 0) + 1;
     const r = document.createElement('div'); r.className = 'row' + (state.place && state.place.type === k ? ' sel' : ''); r.tabIndex = 0;
-    const nm = document.createElement('span'); nm.className = 'nm'; nm.textContent = t.name.replace(/_/g, ' ') + (seen[t.name] > 1 ? ` (${seen[t.name]})` : '');
+    const nm = document.createElement('span'); nm.className = 'nm'; nm.textContent = t.name.replace(/^Joined Mesh for /i, '').replace(/_/g, ' ') + (seen[t.name] > 1 ? ` (${seen[t.name]})` : '');
     const c = document.createElement('small'); c.textContent = `×${t.count}`; c.title = `${t.count} on the map · ${t.size.map(v => v.toFixed(1)).join(' × ')} m`;
     r.append(thumbFor('sc:' + k), nm, c);
     const pick = () => { state.place = state.place && state.place.type === k ? null : { kind: 'scenery', type: k, prefab: t.name }; setTool('select', true); renderPrefabs(); updateHint(); };
@@ -1091,6 +1124,7 @@ function renderSceneryTypes(box) {
 }
 function renderPrefabs() {
   const box = $('prefabList'); box.textContent = '';
+  if (state.kind !== 'scenery') $('prefabSearch').placeholder = 'Search 1,334 things';
   if (state.kind === 'scenery' && SC) { renderSceneryTypes(box); return; }
   const q = $('prefabSearch').value.trim().toLowerCase().replace(/\s+/g, '_');
   const names = Object.keys(PREFABS).filter(n => prefabMatches(n) && (!q || n.toLowerCase().includes(q))).sort();
