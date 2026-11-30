@@ -1,0 +1,885 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>WorldForge Dungeons</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bitter:wght@500;600&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: the same surveyor's table as the map editor - tools left, the floor plan and the 3D view in the middle, the selected room or thing right. */
+:root {
+  --bg: #e7eae4; --panel: #f5f6f2; --ink: #1f2420; --muted: #5f675f; --line: #cfd5cc;
+  --accent: #2f6f5e; --accent-ink: #ffffff; --mark: #b5532f; --item: #3b6ea5;
+  --stage: #1c2124; --stage-ink: #d9ddd6; --plan: #20262a; --plan-grid: #2d353a; --plan-floor: #8e989e; --plan-wall: #e9ece6;
+  --danger: #a33b2b; --ok: #2f7a45;
+  --display: "Bitter", Georgia, serif; --body: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif; --mono: "JetBrains Mono", ui-monospace, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #171a18; --panel: #202421; --ink: #e3e7e1; --muted: #9aa39a; --line: #343a35; --accent: #5fb39a; --accent-ink: #10201b;
+  --mark: #e07b55; --item: #78a6dc; --stage: #0f1213; --stage-ink: #cfd4cc; --danger: #e07a68; --ok: #79b884; color-scheme: dark; } }
+:root[data-theme="dark"] {
+  --bg: #171a18; --panel: #202421; --ink: #e3e7e1; --muted: #9aa39a; --line: #343a35; --accent: #5fb39a; --accent-ink: #10201b;
+  --mark: #e07b55; --item: #78a6dc; --stage: #0f1213; --stage-ink: #cfd4cc; --danger: #e07a68; --ok: #79b884; color-scheme: dark; }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { height: 100%; }
+body { background: var(--bg); color: var(--ink); font-family: var(--body); font-size: 14px; margin: 0; }
+.app { display: grid; gap: 12px; min-height: 100%;
+  grid-template-columns: minmax(250px, 290px) minmax(0, 1fr) minmax(260px, 310px);
+  grid-template-rows: auto minmax(560px, 1fr) auto;
+  grid-template-areas: "head head head" "tools stage side" "out out out";
+  padding-block: 12px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+header { grid-area: head; display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; }
+header h1 { font-family: var(--display); font-weight: 600; font-size: 24px; margin: 0; }
+header p { margin: 0; color: var(--muted); max-width: 80ch; }
+header a { color: var(--accent); }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px; min-width: 0; display: flex; flex-direction: column; gap: 10px; }
+.panel h2 { font-family: var(--display); font-weight: 600; font-size: 16px; margin: 0; }
+.label { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); }
+#tools { grid-area: tools; overflow: auto; } #side { grid-area: side; overflow: auto; } #out { grid-area: out; }
+#stage { grid-area: stage; display: grid; grid-template-rows: minmax(0, 1.15fr) minmax(0, 1fr); gap: 12px; min-height: 0; }
+.view { position: relative; border-radius: 10px; overflow: hidden; background: var(--stage); min-height: 260px; }
+.view canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+#plan { background: var(--plan); }
+.viewbar { position: absolute; left: 10px; right: 10px; top: 10px; display: flex; gap: 6px; flex-wrap: wrap; pointer-events: none; }
+.viewbar > * { pointer-events: auto; }
+.hud { position: absolute; left: 10px; bottom: 8px; right: 10px; display: flex; justify-content: space-between; gap: 10px; color: var(--stage-ink); font-size: 12px; pointer-events: none; flex-wrap: wrap; }
+.hud .mono { opacity: .9; }
+.chip { background: color-mix(in srgb, var(--stage) 70%, #ffffff 12%); color: var(--stage-ink); border: 1px solid color-mix(in srgb, var(--stage-ink) 25%, transparent); border-radius: 999px; padding: 4px 11px; font-size: 12px; cursor: pointer; }
+.chip[aria-pressed="true"] { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 35%, var(--stage)); }
+button, select, input[type=search], input[type=text], input[type=number] { font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 7px; padding: 6px 9px; }
+button { cursor: pointer; }
+button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; }
+button.danger { color: var(--danger); background: transparent; }
+button.small { padding: 3px 9px; font-size: 12px; }
+button:disabled { opacity: .5; cursor: default; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.toolgrid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.tool { display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 7px 4px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); cursor: pointer; font-size: 12px; }
+.tool svg { width: 20px; height: 20px; stroke: currentColor; fill: none; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.tool[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.field { display: flex; flex-direction: column; gap: 5px; }
+.field input, .field select { width: 100%; min-width: 0; }
+.two { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
+.note { color: var(--muted); font-size: 12px; line-height: 1.45; }
+.status { font-size: 12px; color: var(--muted); min-height: 1.2em; }
+.status.err { color: var(--danger); } .status.ok { color: var(--ok); }
+.inline { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.rowlist { display: flex; flex-direction: column; gap: 2px; max-height: 300px; overflow: auto; }
+.row { display: flex; align-items: center; gap: 8px; padding: 5px 6px; border-radius: 6px; cursor: pointer; min-width: 0; }
+.row:hover { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.row.sel { background: color-mix(in srgb, var(--accent) 22%, transparent); }
+.row .nm { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1; }
+.row small { color: var(--muted); font-family: var(--mono); font-size: 11px; }
+.sw { width: 12px; height: 12px; border-radius: 50%; flex: none; border: 1px solid #0003; }
+.chips { display: flex; gap: 4px; flex-wrap: wrap; }
+.chips button { padding: 3px 9px; font-size: 12px; border-radius: 999px; }
+.chips button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.floors { display: flex; gap: 4px; flex-wrap: wrap; }
+.floors button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.mono { font-family: var(--mono); font-size: 12px; font-variant-numeric: tabular-nums; }
+.stats { display: flex; gap: 16px; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
+.stats b { color: var(--ink); font-variant-numeric: tabular-nums; font-weight: 600; }
+.outgrid { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: start; }
+.groupname { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); padding: 8px 6px 2px; }
+@media (max-width: 1020px) {
+  .app { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 900px auto auto auto; grid-template-areas: "head" "stage" "tools" "side" "out"; }
+  .outgrid { grid-template-columns: minmax(0, 1fr); }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <h1>WorldForge Dungeons</h1>
+    <p>Build shrine dungeons under the map from the game's own ruins pieces. Each dungeon sits below its shrine and is saved into your map file. <a href="index.html">Back to the map editor</a></p>
+  </header>
+
+  <section class="panel" id="tools" aria-label="Tools">
+    <div class="field">
+      <label class="label" for="mapSel">Map file</label>
+      <select id="mapSel"></select>
+    </div>
+    <div class="field">
+      <span class="label">Dungeons in this map</span>
+      <div class="rowlist" id="dungeonList" style="max-height:170px"></div>
+      <div class="inline"><button class="small" id="addDungeon">New dungeon</button></div>
+    </div>
+    <h2>Build</h2>
+    <div class="toolgrid" role="group" aria-label="Tool">
+      <button class="tool" data-tool="room" aria-pressed="true"><svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="14"/></svg>Room</button>
+      <button class="tool" data-tool="paint" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M4 20l4-1 11-11-3-3L5 16z"/></svg>Floor</button>
+      <button class="tool" data-tool="erase" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M5 15l8-8 6 6-6 6H9zM9 19h11"/></svg>Erase</button>
+      <button class="tool" data-tool="door" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M6 21V4h12v17M3 21h18M14 12h1"/></svg>Doorway</button>
+      <button class="tool" data-tool="place" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M12 21s-6-6-6-11a6 6 0 0112 0c0 5-6 11-6 11z"/><circle cx="12" cy="10" r="2"/></svg>Place</button>
+      <button class="tool" data-tool="select" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M5 3l12 8-5 1 3 6-2 1-3-6-4 3z"/></svg>Select</button>
+    </div>
+    <div class="note" id="toolNote"></div>
+    <div class="inline"><button id="undoBtn" disabled>Undo</button><button id="redoBtn" disabled>Redo</button></div>
+    <div class="label">Rooms and things</div>
+    <div class="chips" id="paletteChips" role="group" aria-label="Show">
+      <button data-pal="rooms" aria-pressed="true">Theme rooms</button>
+      <button data-pal="basics" aria-pressed="false">Basics</button>
+      <button data-pal="guardians" aria-pressed="false">Guardians</button>
+      <button data-pal="all" aria-pressed="false">Everything</button>
+    </div>
+    <input type="search" id="palSearch" placeholder="Search">
+    <div class="rowlist" id="palette"></div>
+  </section>
+
+  <section id="stage" aria-label="Dungeon">
+    <div class="view" id="planWrap">
+      <canvas id="plan"></canvas>
+      <div class="viewbar">
+        <div class="floors" id="floorTabs" role="group" aria-label="Floor"></div>
+        <button class="chip" id="addFloor">Add floor</button>
+        <button class="chip" id="fitBtn">Fit</button>
+      </div>
+      <div class="hud"><span class="mono" id="planCoords">—</span><span id="planHint"></span></div>
+    </div>
+    <div class="view" id="v3Wrap">
+      <canvas id="v3"></canvas>
+      <div class="viewbar">
+        <button class="chip" id="allFloorsBtn" aria-pressed="false">All floors</button>
+        <button class="chip" id="ceilBtn" aria-pressed="false">Show ceiling</button>
+        <button class="chip" id="walkBtn">Look from inside</button>
+      </div>
+      <div class="hud"><span id="v3Info"></span><span>Drag to turn, scroll to zoom, right-drag to slide</span></div>
+    </div>
+  </section>
+
+  <section class="panel" id="side" aria-label="Selected"></section>
+
+  <section class="panel" id="out" aria-label="Save">
+    <div class="outgrid">
+      <div class="field">
+        <div class="stats" id="stats"></div>
+        <div class="status" id="status"></div>
+        <div class="note">Dungeons are written into the map file next to the terrain and objects. The map editor keeps them when it saves, so you can switch between the two. The server mod builds each dungeon from copies of the ruins pieces you chose, so players need the client mod to see the walls and floors.</div>
+      </div>
+      <div class="inline"><button class="primary" id="saveBtn">Save to map file</button></div>
+    </div>
+  </section>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js"></script>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const setStatus = (msg, cls = '') => { const s = $('status'); s.textContent = msg; s.className = 'status ' + cls; };
+
+// ================================================================ fixed rules
+// Every dungeon sits underground below the map (the lowest ground is 0 m) under its shrine: floor 1 at -120 m, each further floor 16 m lower.
+const DEPTH = -120, FLOOR_STEP = 16;
+const SHRINES = [
+  { id: 'vitality', name: 'Vitality', hex: '#2aa8ff', buff: 'More maximum health' },
+  { id: 'might', name: 'Might', hex: '#ff3a2e', buff: 'Attacks hit harder' },
+  { id: 'fortune', name: 'Fortune', hex: '#ffb81f', buff: 'Tools wear down more slowly' },
+  { id: 'hunter', name: 'the Hunter', hex: '#46e05e', buff: 'Arrows strike harder' },
+  { id: 'insight', name: 'Insight', hex: '#a96bff', buff: 'See further in the dark' },
+  { id: 'strength', name: 'Strength', hex: '#ff7518', buff: 'Carry more' },
+  { id: 'swiftness', name: 'Swiftness', hex: '#22f0cf', buff: 'Less fall damage' },
+  { id: 'hearth', name: 'the Hearth', hex: '#ff5fa2', buff: 'Hunger drains more slowly' },
+];
+const TIERS = { 1: 'Tier I shrine (ruins)', 2: 'Tier II trial (mines, needs a Trial Key)', 3: 'Tier III Hebios trial (needs a Hebios Key)' };
+const shrineOf = d => SHRINES.find(s => s.id === d.theme) || SHRINES[0];
+
+// guardians: our restyled models (app/guardians), not in the game yet - the server mod gives them a brain later
+const GUARDIANS = [
+  ...['stone', 'copper', 'iron', 'silver', 'gold', 'mythril'].map(v => ({ key: 'observer:' + v, model: 'observer', variant: v, label: `Observer (${v})`, file: v === 'stone' ? 'observer_guardian_att.glb' : `observer_guardian_${v}.glb` })),
+  ...['stone', 'darksteel', 'copper', 'iron', 'silver', 'gold', 'mythril'].map(v => ({ key: 'roller:' + v, model: 'roller', variant: v, label: `Roller (${v === 'darksteel' ? 'dark steel' : v})`, file: `roller_guardian_${v}.glb` })),
+  { key: 'boss:stone', model: 'boss', variant: 'stone', label: 'Boss Guardian', file: 'boss_guardian_att.glb' },
+];
+const GUARD = Object.fromEntries(GUARDIANS.map(g => [g.key, g]));
+
+// special things every dungeon uses; the mods turn these into teleport links and the blessing
+const SPECIAL = {
+  entry: { label: 'Way in (from the shrine)', prefab: 'Cave_Teleporter_Station_Ruins', note: 'Players arrive here from the shrine on the surface.' },
+  exit: { label: 'Way out (back to the shrine)', prefab: 'Cave_Teleporter_Station_Ruins', note: 'Sends players back up to the shrine.' },
+  down: { label: 'Stairs down', prefab: null, note: 'Takes players to the matching "Stairs up" on the floor below.' },
+  up: { label: 'Stairs up', prefab: null, note: 'Takes players to the matching "Stairs down" on the floor above.' },
+  blessing: { label: 'Blessing altar', prefab: 'Character_Level_Stone', note: 'Touching it gives this shrine\'s permanent buff (once per player).' },
+};
+
+// curated game pieces for the "Basics" list
+const BASICS = ['Storage_Chest', 'Hebios_Storage_Chest', 'Wall_Torch_Holder', 'Torch', 'Ceiling_Lantern_Lit', 'Lantern', 'Breakable_Pot', 'Crate', 'Barrel_Bag',
+  'MRK_gate_01', 'MRK_gate_01_1.5x_Variant', 'Sliding_Door', 'PickupSlidingDoor', 'Lever', 'MRK_Large_Lever', 'Ruins_Hand_Touch_Activator', 'Ruins_Sliding_Wall_Puzzle_Square',
+  'Ruins_Pillar_Crystal', 'item_pedestal_puzzle_base', 'Puzzle_Orb_1', 'ruins_orbBasin_01', 'Explosive_Spike', 'Spike_Tall', 'Spike_Short', 'MRK_Smelter_Gem_Pedestal_2'];
+
+// ---- theme rooms: one set per shrine plus shared ones. Footprint w x h squares; things at square coordinates (x + 0.5 = middle of a square)
+// t: [kind, name, x, z, yaw]  kind = p (game piece) | g (guardian) | s (special)
+const ROOMS = [
+  // shared
+  { id: 'entry', theme: '*', name: 'Entry hall', w: 4, h: 4, t: [['s', 'entry', 2, 2], ['p', 'Wall_Torch_Holder', 0.2, 1, 90], ['p', 'Wall_Torch_Holder', 3.8, 1, -90], ['p', 'Wall_Torch_Holder', 0.2, 3, 90], ['p', 'Wall_Torch_Holder', 3.8, 3, -90]], desc: 'Where players arrive from the shrine. Safe, lit, no enemies.' },
+  { id: 'blessing', theme: '*', name: 'Blessing chamber', w: 5, h: 7, t: [['s', 'blessing', 2.5, 1.6], ['p', 'Ruins_Pillar_Crystal', 0.8, 2.5], ['p', 'Ruins_Pillar_Crystal', 4.2, 2.5], ['p', 'Ruins_Pillar_Crystal', 0.8, 4.5], ['p', 'Ruins_Pillar_Crystal', 4.2, 4.5], ['s', 'exit', 2.5, 6]], desc: 'The end of the dungeon: the altar that gives the buff, and the way back out.' },
+  { id: 'stairs', theme: '*', name: 'Stair landing', w: 3, h: 3, t: [['s', 'down', 1.5, 1.5]], desc: 'Leads down to the next floor. Put a "Stairs up" on the floor below.' },
+  { id: 'treasure', theme: '*', name: 'Treasure room', w: 3, h: 3, t: [['p', 'Storage_Chest', 1.5, 0.8, 180], ['p', 'Breakable_Pot', 0.6, 2.3], ['p', 'Breakable_Pot', 2.4, 2.4], ['p', 'Ruins_Hand_Touch_Activator', 1.5, 2.8]], desc: 'A small side room with a chest. Good behind a secret door.' },
+  { id: 'corridor', theme: '*', name: 'Long corridor', w: 1, h: 6, t: [['p', 'Wall_Torch_Holder', 0.15, 1.5, 90], ['p', 'Wall_Torch_Holder', 0.85, 4.5, -90]], desc: 'A plain lit corridor to join rooms.' },
+  // Vitality - The Guardian Deep (combat)
+  { id: 'v-hall', theme: 'vitality', name: 'Guardian hall', w: 5, h: 5, t: [['p', 'Ruins_Pillar_Crystal', 1, 1], ['p', 'Ruins_Pillar_Crystal', 4, 1], ['p', 'Ruins_Pillar_Crystal', 1, 4], ['p', 'Ruins_Pillar_Crystal', 4, 4], ['g', 'observer:stone', 2, 2.5], ['g', 'observer:stone', 3, 2.5], ['g', 'roller:stone', 2.5, 3.6]], desc: 'A pillared fight: two Observers float between the columns while a Roller patrols.' },
+  { id: 'v-orb', theme: 'vitality', name: 'Orb gallery', w: 6, h: 3, t: [['p', 'item_pedestal_puzzle_base', 0.8, 1.5], ['p', 'Puzzle_Orb_1', 0.8, 1.5], ['p', 'ruins_orbBasin_01', 5.2, 1.5], ['g', 'observer:stone', 3, 1.5]], desc: 'Carry the orb to the basin while an Observer harasses you.' },
+  { id: 'v-boss', theme: 'vitality', name: 'Boss arena', w: 9, h: 9, t: [['g', 'boss:stone', 4.5, 4.5], ['p', 'Ruins_Pillar_Crystal', 2, 2], ['p', 'Ruins_Pillar_Crystal', 7, 2], ['p', 'Ruins_Pillar_Crystal', 2, 7], ['p', 'Ruins_Pillar_Crystal', 7, 7], ['p', 'Ruins_Pillar_Crystal', 4.5, 1.2], ['p', 'Ruins_Pillar_Crystal', 4.5, 7.8]], desc: 'A big square arena with pillars for cover from the beam.' },
+  // Might - The Blade Trial
+  { id: 'm-duel', theme: 'might', name: 'Duel ring', w: 5, h: 5, t: [['g', 'roller:darksteel', 2.5, 2.5], ['p', 'Wall_Torch_Holder', 0.2, 2.5, 90], ['p', 'Wall_Torch_Holder', 4.8, 2.5, -90]], desc: 'One dark steel Roller, one on one.' },
+  { id: 'm-drill', theme: 'might', name: 'Training floor', w: 6, h: 4, t: [['p', 'combat_dummy', 1.5, 1.2], ['p', 'combat_dummy', 3, 1.2], ['p', 'combat_dummy', 4.5, 1.2], ['p', 'Katana', 3, 3.2]], desc: 'Practise quick-draw strikes on the dummies before the real fight.' },
+  { id: 'm-gauntlet', theme: 'might', name: 'Gauntlet', w: 3, h: 8, t: [['g', 'observer:iron', 1.5, 2], ['g', 'roller:iron', 1.5, 4.5], ['g', 'observer:silver', 1.5, 6.8]], desc: 'Three fights back to back in a narrow hall.' },
+  // Fortune - The Ore Halls
+  { id: 'f-cavern', theme: 'fortune', name: 'Ore cavern', w: 6, h: 5, t: [['p', 'Copper_Boulder', 1, 1], ['p', 'Iron_Boulder', 5, 1.2], ['p', 'Silver_Boulder', 1.2, 4], ['p', 'Gold_Boulder', 4.8, 4], ['g', 'roller:gold', 3, 2.5]], desc: 'Real ore to mine, guarded by a gold Roller.' },
+  { id: 'f-vein', theme: 'fortune', name: 'Mythril vein', w: 3, h: 3, t: [['p', 'Mythril_Boulder', 1.5, 1.2], ['g', 'observer:mythril', 1.5, 2.2]], desc: 'A rare mythril boulder with its own guardian.' },
+  { id: 'f-hall', theme: 'fortune', name: 'Rolling gallery', w: 2, h: 10, t: [['g', 'roller:copper', 1, 2.5], ['g', 'roller:iron', 1, 7.5]], desc: 'Rollers run the length of the hall. Add doorways on the sides as alcoves to dodge into.' },
+  // the Hunter - The Archer's Gallery
+  { id: 'h-range', theme: 'hunter', name: 'Target range', w: 4, h: 9, t: [['p', 'archery_target_puzzle_test', 1, 8.3], ['p', 'archery_target_puzzle_test', 2, 8.5], ['p', 'archery_target_puzzle_test', 3, 8.3]], desc: 'Hit every target from the far end.' },
+  { id: 'h-bridge', theme: 'hunter', name: 'Drawbridge chasm', w: 5, h: 6, t: [['p', 'Drawbridge_Puzzle_Range', 2.5, 3], ['p', 'archery_target_puzzle_test', 2.5, 5.6]], desc: 'Shoot the target across the gap to lower the bridge.' },
+  { id: 'h-perch', theme: 'hunter', name: 'Sniper perch', w: 5, h: 5, t: [['g', 'observer:copper', 1.2, 1.2], ['g', 'observer:copper', 3.8, 1.2], ['g', 'observer:iron', 2.5, 3.8]], desc: 'Floating Observers best taken down from range.' },
+  // Insight - The Lightless Vault
+  { id: 'i-relay', theme: 'insight', name: 'Crystal relay', w: 6, h: 6, t: [['p', 'Area_of_Influence_Sender_puzzle', 1, 1], ['p', 'Ruins_Pillar_Crystal', 3, 2], ['p', 'Ruins_Pillar_Crystal', 2, 4.5], ['p', 'Area_of_Influence_Receiver_puzzle', 5, 5]], desc: 'Pass the light from pillar to pillar to reach the receiver.' },
+  { id: 'i-dark', theme: 'insight', name: 'Dark maze', w: 6, h: 6, t: [['p', 'LightPuzzle_Test', 3, 3], ['g', 'observer:stone', 1.5, 4.5]], desc: 'An unlit room. Leave out the torches and break it up with Erase.' },
+  { id: 'i-lit', theme: 'insight', name: 'Torch puzzle', w: 4, h: 3, t: [['p', 'Wall_Torch_Holder_Puzzle', 0.2, 1.5, 90], ['p', 'Wall_Torch_Holder_Puzzle', 3.8, 1.5, -90], ['p', 'MRK_gate_01', 2, 2.9]], desc: 'Light both torches to open the gate.' },
+  // Strength - The Pulley Works
+  { id: 's-crank', theme: 'strength', name: 'Crank lift', w: 4, h: 4, t: [['p', 'Elevator_Puzzle_Crank', 1, 2], ['p', 'Elevator_Puzzle_Rope', 2.5, 2]], desc: 'Turn the crank to raise the platform.' },
+  { id: 's-pulley', theme: 'strength', name: 'Pulley gate', w: 5, h: 3, t: [['p', 'Rope_Pully_Puzzle', 2.5, 1.5], ['p', 'MRK_gate_01', 2.5, 2.9]], desc: 'Haul the weight up on the pulley to open the gate.' },
+  { id: 's-levers', theme: 'strength', name: 'Lever room', w: 4, h: 4, t: [['p', 'MRK_Large_Lever', 1, 1], ['p', 'MRK_Large_Lever', 3, 1], ['p', 'Lever', 2, 3]], desc: 'Pull the right levers to move on.' },
+  // Swiftness - The Spike Run
+  { id: 'w-spikes', theme: 'swiftness', name: 'Spike corridor', w: 2, h: 9, t: [['p', 'Explosive_Spike', 0.5, 2], ['p', 'Explosive_Spike', 1.5, 3.5], ['p', 'Explosive_Spike', 0.5, 5], ['p', 'Explosive_Spike', 1.5, 6.5], ['p', 'Spike_Tall', 1, 8]], desc: 'Time your run past the spikes.' },
+  { id: 'w-walls', theme: 'swiftness', name: 'Sliding walls', w: 5, h: 5, t: [['p', 'Ruins_Sliding_Wall_Puzzle_Square', 1.5, 1.5], ['p', 'Ruins_Sliding_Wall_Puzzle_Square', 3.5, 3.5], ['p', 'Ruins_Hand_Touch_Activator', 4.6, 0.6]], desc: 'Walls that move when the stone is touched.' },
+  { id: 'w-drop', theme: 'swiftness', name: 'Drop shaft', w: 3, h: 3, t: [['s', 'down', 1.5, 1.5]], desc: 'A quick way down. Place "Stairs up" below to land in the right spot.' },
+  // the Hearth - The Ember Kitchens
+  { id: 'e-kitchen', theme: 'hearth', name: 'Ember kitchen', w: 5, h: 4, t: [['p', 'Cooking_Stand', 1.2, 1], ['p', 'Campfire', 1.2, 2.4], ['p', 'Cauldron_Medium', 3.6, 1.2], ['p', 'Barrel_Bag', 4.4, 3.4]], desc: 'Cook what the recipe asks for.' },
+  { id: 'e-fire', theme: 'hearth', name: 'Fire offering', w: 3, h: 3, t: [['p', 'PlaceItemPuzzleNoDockFire', 1.5, 1.5]], desc: 'Place a burning item here to open the way.' },
+  { id: 'e-pantry', theme: 'hearth', name: 'Pantry', w: 3, h: 4, t: [['p', 'Crate', 0.7, 0.7], ['p', 'Barrel_Bag', 2.3, 0.7], ['p', 'Breakable_Pot', 0.7, 3.3], ['p', 'Storage_Chest', 2.2, 3.2, 180]], desc: 'Stores and a chest.' },
+];
+
+// ================================================================ data
+let PREFABS = {}, SC = null, PIDX = null;
+let mapList = [], MAPNAME = null, MAP = null;
+let D = [];                 // dungeons in this map file
+let cur = -1, fl = 0;       // selected dungeon and floor
+let undoStack = [], redoStack = [], dirty = false, uid = 1;
+const state = { tool: 'room', pal: 'rooms', place: null, sel: null, allFloors: false, ceiling: false };
+
+const newFloor = () => ({ cells: [], doors: [], things: [] });
+function newDungeon() {
+  const used = new Set(D.map(d => d.theme));
+  const s = SHRINES.find(x => !used.has(x.id)) || SHRINES[0];
+  return { id: 'd' + Date.now().toString(36), name: 'The ' + (s.id === 'vitality' ? 'Guardian Deep' : s.name.replace(/^the /, '') + ' Dungeon'), theme: s.id, tier: 1,
+    shrine: { x: -800 + D.length * 60, z: 120 }, cell: 4, wallHeight: 4, kit: { floor: null, wall: null, pillar: null }, floors: [newFloor()] };
+}
+const D0 = () => D[cur];
+const F0 = () => D0() && D0().floors[fl];
+const key = (x, z) => x + ',' + z;
+const cellSet = f => new Set(f.cells);
+const doorSet = f => new Set(f.doors);
+
+// undo: whole-dungeon snapshots (dungeons are small)
+function snapshot() { return JSON.stringify(D0()); }
+function beginEdit() { if (!D0()) return null; return snapshot(); }
+function endEdit(before) { if (before == null) return; const after = snapshot(); if (after === before) return; undoStack.push({ i: cur, before, after }); redoStack = []; dirty = true; syncUndo(); refresh(); }
+function syncUndo() { $('undoBtn').disabled = !undoStack.length; $('redoBtn').disabled = !redoStack.length; }
+$('undoBtn').onclick = () => { const a = undoStack.pop(); if (!a) return; D[a.i] = JSON.parse(a.before); redoStack.push(a); cur = a.i; fl = Math.min(fl, D0().floors.length - 1); dirty = true; syncUndo(); refreshAll(); };
+$('redoBtn').onclick = () => { const a = redoStack.pop(); if (!a) return; D[a.i] = JSON.parse(a.after); undoStack.push(a); cur = a.i; fl = Math.min(fl, D0().floors.length - 1); dirty = true; syncUndo(); refreshAll(); };
+
+// ================================================================ kit: which ruins map pieces build floors, walls and pillars
+// cache/scenery/index.json types: {key: {name, file, tris, size:[x,y,z], count}}
+const RUINS = /(ruin|dungeon|crypt|tomb|temple|shrine|brick|stone_?wall|stone_?floor|tile)/i;
+function kitCandidates(role) {
+  if (!SC) return [];
+  const out = [];
+  for (const [k, t] of Object.entries(SC.types)) {
+    const [x, y, z] = t.size, lo = Math.min(x, z), hi = Math.max(x, z);
+    let score = 0;
+    if (role === 'floor' && y < 0.45 * lo && lo >= 1.5 && hi <= 12) score = 1 + (hi <= 6 ? 1 : 0);
+    if (role === 'wall' && y >= 1.5 && y <= 10 && hi >= 1.5 && lo <= Math.max(1.4, hi * 0.35)) score = 1 + (y >= 2.5 ? 1 : 0);
+    if (role === 'pillar' && y >= 2 && hi <= 2.5 && y >= hi * 1.4) score = 1 + (y >= 3 ? 1 : 0);
+    if (!score) continue;
+    if (RUINS.test(t.name)) score += 4;
+    out.push({ key: k, t, score: score + Math.min(1, t.count / 40) });
+  }
+  return out.sort((a, b) => b.score - a.score || b.t.count - a.t.count).slice(0, 80);
+}
+function autoKit(d) {
+  for (const role of ['floor', 'wall', 'pillar']) if (!d.kit[role] || (SC && !SC.types[d.kit[role]])) { const c = kitCandidates(role)[0]; d.kit[role] = c ? c.key : null; }
+}
+const pieceName = k => SC && SC.types[k] ? SC.types[k].name.replace(/^Joined Mesh for /i, '').replace(/_/g, ' ') : 'Plain stone (no map piece)';
+// a map file names a piece by the name + position of one already in the world; the mods clone it
+function exampleOf(k) { if (!SC) return null; const it = SC.instances.find(i => i.type === k); return it ? { name: it.name, pos: it.pos.map(v => +v.toFixed(2)) } : null; }
+
+// ================================================================ the build: every floor, wall, pillar and thing as it will be in the game
+// Game coordinates: the shrine's x,z is the dungeon's corner square (0,0); square (i,j) spans x..x+cell, z..z+cell; floor n stands at DEPTH - n*FLOOR_STEP.
+const GLB = {};                      // file -> {state, scene, box}
+const gltfManager = new THREE.LoadingManager();
+gltfManager.setURLModifier(url => url.replace(/\/cache\/scenery\/tex\//, '/cache/tex/'));
+const gltf = new THREE.GLTFLoader(gltfManager);
+function loadGLB(url) {
+  let e = GLB[url];
+  if (!e) {
+    e = GLB[url] = { state: 'loading', scene: null, box: null };
+    gltf.load(url, g => { fixMaterials(g.scene); g.scene.updateMatrixWorld(true); e.scene = g.scene; e.box = new THREE.Box3().setFromObject(g.scene); e.state = 'ok'; queueRebuild(); },
+      undefined, () => { e.state = 'fail'; queueRebuild(); });
+  }
+  return e;
+}
+const kitGLB = k => k && SC && SC.types[k] ? loadGLB('/cache/scenery/types/' + encodeURIComponent(SC.types[k].file)) : null;
+const prefabGLBe = n => PIDX && PIDX[n] ? loadGLB('/cache/prefabs/' + encodeURIComponent(PIDX[n])) : null;
+const guardGLB = gk => GUARD[gk] ? loadGLB('guardians/' + GUARD[gk].file) : null;
+
+// the cache's map-piece materials: atlas sheets and colour ramps (same as the map editor)
+function patchMaterial(m) {
+  const atlas = !!m.userData.atlas, ramp = m.userData.ramp;
+  if (!atlas && !ramp) return;
+  m.onBeforeCompile = shader => {
+    if (ramp) Object.assign(shader.uniforms, { rampA: { value: new THREE.Vector3(...ramp.a) }, rampB: { value: new THREE.Vector3(...ramp.b) }, rampC: { value: new THREE.Vector3(...ramp.c) }, rampP: { value: Math.min(0.999, Math.max(0.001, ramp.p ?? 0.5)) } });
+    if (atlas) shader.vertexShader = shader.vertexShader.replace('#include <uv_pars_vertex>', '#include <uv_pars_vertex>\nattribute vec4 _rect;\nvarying vec4 vRect;').replace('#include <uv_vertex>', '#include <uv_vertex>\nvRect = _rect;');
+    shader.fragmentShader = shader.fragmentShader.replace('#include <uv_pars_fragment>', '#include <uv_pars_fragment>\n' + (atlas ? 'varying vec4 vRect;\n' : '') + (ramp ? 'uniform vec3 rampA; uniform vec3 rampB; uniform vec3 rampC; uniform float rampP;\n' : ''))
+      .replace('#include <map_fragment>', `#ifdef USE_MAP
+        vec2 su = vUv;
+        ${atlas ? 'vec2 uu = vec2(vUv.x, 1.0 - vUv.y); vec2 au = vRect.xy + fract(uu) * vRect.zw; su = vec2(au.x, 1.0 - au.y);' : ''}
+        vec4 texelColor = texture2D(map, su);
+        ${ramp ? `float t = ${ramp.ch === 1 ? 'texelColor.g' : 'texelColor.r'};
+        vec3 rc = ${ramp.mode === 3 ? 't < rampP ? mix(rampA, rampB, t / rampP) : mix(rampB, rampC, (t - rampP) / (1.0 - rampP))' : 'mix(rampA, rampB, t)'};
+        diffuseColor.rgb *= rc; diffuseColor.a *= texelColor.a;` : 'texelColor = mapTexelToLinear(texelColor); diffuseColor *= texelColor;'}
+      #endif`);
+  };
+  m.customProgramCacheKey = () => 'wf-' + (atlas ? 'a' : '') + (ramp ? 'r' + ramp.mode + ramp.ch : '');
+  m.needsUpdate = true;
+}
+function fixMaterials(root) { root.traverse(o => { if (!o.isMesh) return; for (const m of (Array.isArray(o.material) ? o.material : [o.material])) { if (!m.userData.patched) { patchMaterial(m); m.userData.patched = true; } if (m.map) m.map.anisotropy = 4; } }); }
+
+const Y_AXIS = new THREE.Vector3(0, 1, 0);
+const yawQ = deg => new THREE.Quaternion().setFromAxisAngle(Y_AXIS, THREE.MathUtils.degToRad(deg));
+// place a piece so that its bounding box fills a target box: role decides which sides stretch
+//   floor: x/z stretch to the square, keeps its thickness, top at the floor level
+//   wall:  length along the edge and height stretch, keeps its thickness, bottom at the floor
+//   pillar: height stretches, keeps its width
+function fitPiece(box, role, target) {
+  // box: piece's own bounding box. target: {cx, cz, y, len, h, yaw, ceiling}
+  const sz = box.getSize(new THREE.Vector3()), c = box.getCenter(new THREE.Vector3());
+  let yaw = target.yaw || 0; const s = new THREE.Vector3(1, 1, 1);
+  const alongX = sz.x >= sz.z;
+  if (role === 'floor') { s.x = target.len / Math.max(0.01, sz.x); s.z = target.len / Math.max(0.01, sz.z); }
+  if (role === 'wall') { if (!alongX) yaw += 90; const L = alongX ? sz.x : sz.z; if (alongX) s.x = target.len / Math.max(0.01, L); else s.z = target.len / Math.max(0.01, L); s.y = target.h / Math.max(0.01, sz.y); }
+  if (role === 'pillar') { s.y = target.h / Math.max(0.01, sz.y); }
+  const q = yawQ(yaw);
+  if (target.ceiling) q.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI));
+  // the anchor in the piece's own space: floor -> top middle, others -> bottom middle
+  const anchor = new THREE.Vector3(c.x, role === 'floor' ? box.max.y : box.min.y, c.z).multiply(s).applyQuaternion(q);
+  const pos = new THREE.Vector3(target.cx, target.y, target.cz).sub(anchor);
+  return { pos, q, s };
+}
+const floorY = (d, n) => DEPTH - n * FLOOR_STEP;
+// all of a dungeon's pieces in game coordinates
+function buildDungeon(d, onlyFloor = -1) {
+  const sh = d.shrine, C = d.cell, WH = d.wallHeight;
+  const pieces = [];     // {role, kit, pos, q, s, floor}
+  const things = [];     // {t, pos, yaw, floor}
+  const boxes = {};
+  for (const role of ['floor', 'wall', 'pillar']) { const e = kitGLB(d.kit[role]); boxes[role] = e && e.state === 'ok' ? e.box : null; }
+  const fallback = { floor: new THREE.Box3(new THREE.Vector3(-0.5, -0.25, -0.5), new THREE.Vector3(0.5, 0, 0.5)), wall: new THREE.Box3(new THREE.Vector3(-0.5, 0, -0.25), new THREE.Vector3(0.5, 1, 0.25)), pillar: new THREE.Box3(new THREE.Vector3(-0.35, 0, -0.35), new THREE.Vector3(0.35, 1, 0.35)) };
+  d.floors.forEach((f, n) => {
+    if (onlyFloor >= 0 && n !== onlyFloor) return;
+    const cells = cellSet(f), doors = doorSet(f), y = floorY(d, n);
+    const gx = i => sh.x + i * C, gz = j => sh.z + j * C;
+    const corners = new Map();   // "i,j" corner -> walls touching it: {h: along x, v: along z, n: count}
+    const corner = (i, j, dir) => { const c = corners.get(key(i, j)) || { h: 0, v: 0, n: 0 }; c[dir] = 1; c.n++; corners.set(key(i, j), c); };
+    for (const k of cells) {
+      const [i, j] = k.split(',').map(Number);
+      pieces.push({ role: 'floor', floor: n, ...fitPiece(boxes.floor || fallback.floor, 'floor', { cx: gx(i) + C / 2, cz: gz(j) + C / 2, y, len: C }) });
+      if (state.ceiling || onlyFloor < 0) pieces.push({ role: 'floor', ceiling: true, floor: n, ...fitPiece(boxes.floor || fallback.floor, 'floor', { cx: gx(i) + C / 2, cz: gz(j) + C / 2, y: y + WH, len: C, ceiling: true }) });
+      // walls on the four sides that face an empty square, unless that side is a doorway
+      for (const [di, dj, side, yaw] of [[0, -1, 'N', 0], [0, 1, 'S', 0], [-1, 0, 'W', 90], [1, 0, 'E', 90]]) {
+        if (cells.has(key(i + di, j + dj))) continue;
+        if (doors.has(edgeKey(i, j, side))) continue;
+        const ex = side === 'W' ? gx(i) : side === 'E' ? gx(i + 1) : gx(i) + C / 2;
+        const ez = side === 'N' ? gz(j) : side === 'S' ? gz(j + 1) : gz(j) + C / 2;
+        pieces.push({ role: 'wall', floor: n, ...fitPiece(boxes.wall || fallback.wall, 'wall', { cx: ex, cz: ez, y, len: C, h: WH, yaw }) });
+        if (side === 'N') { corner(i, j, 'h'); corner(i + 1, j, 'h'); } if (side === 'S') { corner(i, j + 1, 'h'); corner(i + 1, j + 1, 'h'); }
+        if (side === 'W') { corner(i, j, 'v'); corner(i, j + 1, 'v'); } if (side === 'E') { corner(i + 1, j, 'v'); corner(i + 1, j + 1, 'v'); }
+      }
+    }
+    // pillars where walls turn a corner or end at a doorway (not along straight runs)
+    for (const [k, c] of corners) if ((c.h && c.v) || c.n === 1) { const [i, j] = k.split(',').map(Number); pieces.push({ role: 'pillar', floor: n, ...fitPiece(boxes.pillar || fallback.pillar, 'pillar', { cx: gx(i), cz: gz(j), y, h: WH * 1.04 }) }); }
+    for (const t of f.things) things.push({ t, floor: n, pos: new THREE.Vector3(gx(t.x), y + (t.kind === 'guardian' && t.name.startsWith('observer') ? 1.2 : 0), gz(t.z)), yaw: t.yaw || 0 });
+  });
+  return { pieces, things };
+}
+// what goes into the map file: copies of map pieces, game objects, guardians and teleport links
+function exportDungeon(d) {
+  autoKit(d);
+  const { pieces, things } = buildDungeon(d);
+  const r5 = v => +v.toFixed(5), r2 = v => +v.toFixed(2);
+  const scenery = [], objects = [], creatures = [], links = [], blessings = [];
+  const missing = [];
+  for (const p of pieces) {
+    const k = d.kit[p.role]; const ex = k ? exampleOf(k) : null;
+    if (!ex) { missing.push(p.role); continue; }
+    scenery.push({ name: SC.types[k].name, type: k, pos: p.pos.toArray().map(r2), rot: [p.q.x, p.q.y, p.q.z, p.q.w].map(r5), scale: p.s.toArray().map(v => +v.toFixed(4)), copyOf: ex, role: p.role, floor: p.floor });
+  }
+  const sh = d.shrine;
+  for (const { t, pos, yaw, floor } of things) {
+    const P = pos.toArray().map(r2);
+    if (t.kind === 'prefab') objects.push({ prefab: t.name, hash: PREFABS[t.name], pos: P, ground: false, dy: 0, yaw, scale: 1, floor });
+    else if (t.kind === 'guardian') { const g = GUARD[t.name]; creatures.push({ model: g.model, variant: g.variant, pos: P, yaw, floor }); }
+    else if (t.kind === 'special') {
+      const sp = SPECIAL[t.name];
+      if (sp.prefab) objects.push({ prefab: sp.prefab, hash: PREFABS[sp.prefab], pos: P, ground: false, dy: 0, yaw, scale: 1, floor });
+      if (t.name === 'entry') links.push({ kind: 'enter', from: [sh.x, null, sh.z], to: P, radius: 2 });
+      if (t.name === 'exit') links.push({ kind: 'leave', from: P, to: [sh.x, null, sh.z], radius: 2 });
+      if (t.name === 'blessing') blessings.push({ pos: P, buff: d.theme });
+    }
+  }
+  // stairs: each "down" pairs with the nearest "up" on the floor below
+  d.floors.forEach((f, n) => {
+    const downs = f.things.filter(t => t.kind === 'special' && t.name === 'down'), ups = (d.floors[n + 1] || newFloor()).things.filter(t => t.kind === 'special' && t.name === 'up');
+    downs.forEach((t, i) => { const u = ups[i]; if (!u) return;
+      const a = [sh.x + t.x * d.cell, floorY(d, n), sh.z + t.z * d.cell].map(r2), b = [sh.x + u.x * d.cell, floorY(d, n + 1), sh.z + u.z * d.cell].map(r2);
+      links.push({ kind: 'down', from: a, to: b, radius: 1.5 }, { kind: 'up', from: b, to: a, radius: 1.5 }); });
+  });
+  const s = shrineOf(d);
+  return {
+    id: d.id, name: d.name, theme: d.theme, tier: d.tier, colour: s.hex, buff: s.buff,
+    shrine: { x: sh.x, z: sh.z, ground: true, prefab: 'Cave_Surface_Teleporter_Ruins', hash: PREFABS.Cave_Surface_Teleporter_Ruins, key: d.tier === 2 ? 'Trial Key' : d.tier === 3 ? 'Hebios Key' : null },
+    depth: DEPTH, floorStep: FLOOR_STEP, cell: d.cell, wallHeight: d.wallHeight, kit: d.kit,
+    floors: d.floors,                                   // what this editor reads back
+    build: { scenery, objects, creatures, links, blessings },   // what the mods spawn
+    _missing: [...new Set(missing)],
+  };
+}
+
+// ================================================================ 2D plan
+const plan = $('plan'), pctx = plan.getContext('2d');
+const view = { ox: 0, oz: 0, s: 26 };     // screen px per square, plan origin (square coords at the canvas centre)
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+function resizePlan() { const r = plan.getBoundingClientRect(), dpr = Math.min(2, devicePixelRatio || 1); plan.width = Math.max(1, r.width * dpr); plan.height = Math.max(1, r.height * dpr); pctx.setTransform(dpr, 0, 0, dpr, 0, 0); drawPlan(); }
+const toScreen = (x, z) => { const r = plan.getBoundingClientRect(); return [r.width / 2 + (x - view.ox) * view.s, r.height / 2 + (z - view.oz) * view.s]; };
+const toPlan = (sx, sy) => { const r = plan.getBoundingClientRect(); return [(sx - r.width / 2) / view.s + view.ox, (sy - r.height / 2) / view.s + view.oz]; };
+function edgeKey(i, j, side) {      // one name per edge: the north or west side of a square
+  if (side === 'S') return key(i, j + 1) + ',N';
+  if (side === 'E') return key(i + 1, j) + ',W';
+  return key(i, j) + ',' + side;
+}
+function nearestEdge(px, pz) {
+  const i = Math.floor(px), j = Math.floor(pz), fx = px - i, fz = pz - j;
+  const ds = [[fz, 'N'], [1 - fz, 'S'], [fx, 'W'], [1 - fx, 'E']].sort((a, b) => a[0] - b[0]);
+  return { i, j, side: ds[0][1], k: edgeKey(i, j, ds[0][1]), d: ds[0][0] };
+}
+let hover = null, drag = null;
+function thingColour(t) {
+  if (t.kind === 'guardian') return t.name.startsWith('boss') ? '#ff5d5d' : '#ffb347';
+  if (t.kind === 'special') return shrineOf(D0()).hex;
+  return '#9cc6ff';
+}
+function thingLetter(t) {
+  if (t.kind === 'guardian') return t.name.startsWith('observer') ? 'O' : t.name.startsWith('roller') ? 'R' : 'B';
+  if (t.kind === 'special') return { entry: 'In', exit: 'Out', down: '↓', up: '↑', blessing: '★' }[t.name];
+  return '';
+}
+function drawPlan() {
+  const r = plan.getBoundingClientRect(), W = r.width, H = r.height;
+  pctx.fillStyle = css('--plan') || '#20262a'; pctx.fillRect(0, 0, W, H);
+  const d = D0(); if (!d) { pctx.fillStyle = '#cfd4cc'; pctx.font = '14px Inter, sans-serif'; pctx.fillText('Make a dungeon to start.', 20, 50); return; }
+  const f = F0(), cells = cellSet(f), doors = doorSet(f);
+  // grid
+  const [x0, z0] = toPlan(0, 0), [x1, z1] = toPlan(W, H);
+  pctx.strokeStyle = css('--plan-grid') || '#2d353a'; pctx.lineWidth = 1; pctx.beginPath();
+  for (let x = Math.floor(x0); x <= x1; x++) { const [sx] = toScreen(x, 0); pctx.moveTo(sx + .5, 0); pctx.lineTo(sx + .5, H); }
+  for (let z = Math.floor(z0); z <= z1; z++) { const [, sy] = toScreen(0, z); pctx.moveTo(0, sy + .5); pctx.lineTo(W, sy + .5); }
+  pctx.stroke();
+  // the floor above, faint, to line up stairs
+  if (fl > 0) { pctx.fillStyle = 'rgba(255,255,255,0.05)'; for (const k of d.floors[fl - 1].cells) { const [i, j] = k.split(',').map(Number); const [sx, sy] = toScreen(i, j); pctx.fillRect(sx, sy, view.s, view.s); } }
+  // floors
+  pctx.fillStyle = css('--plan-floor') || '#8e989e';
+  for (const k of cells) { const [i, j] = k.split(',').map(Number); const [sx, sy] = toScreen(i, j); pctx.fillRect(sx, sy, view.s + 0.5, view.s + 0.5); }
+  // walls and doorways
+  pctx.lineCap = 'round';
+  for (const k of cells) {
+    const [i, j] = k.split(',').map(Number);
+    for (const [di, dj, side] of [[0, -1, 'N'], [0, 1, 'S'], [-1, 0, 'W'], [1, 0, 'E']]) {
+      if (cells.has(key(i + di, j + dj))) { if (doors.has(edgeKey(i, j, side)) && (side === 'N' || side === 'W')) drawDoor(i, j, side, true); continue; }
+      const isDoor = doors.has(edgeKey(i, j, side));
+      if (isDoor) { drawDoor(i, j, side, false); continue; }
+      const [a, b] = edgeEnds(i, j, side); pctx.strokeStyle = css('--plan-wall') || '#e9ece6'; pctx.lineWidth = Math.max(2, view.s * 0.14);
+      pctx.beginPath(); pctx.moveTo(...a); pctx.lineTo(...b); pctx.stroke();
+    }
+  }
+  // things
+  for (const t of f.things) {
+    const [sx, sy] = toScreen(t.x, t.z); const rad = Math.max(5, view.s * (t.kind === 'guardian' && t.name.startsWith('boss') ? 0.45 : 0.28));
+    pctx.fillStyle = thingColour(t); pctx.strokeStyle = state.sel === t.id ? '#ffffff' : '#0008'; pctx.lineWidth = state.sel === t.id ? 3 : 1.5;
+    pctx.beginPath(); if (t.kind === 'prefab') pctx.rect(sx - rad * .8, sy - rad * .8, rad * 1.6, rad * 1.6); else pctx.arc(sx, sy, rad, 0, 7); pctx.fill(); pctx.stroke();
+    const L = thingLetter(t); if (L && view.s > 14) { pctx.fillStyle = '#10161a'; pctx.font = `600 ${Math.max(9, rad)}px Inter, sans-serif`; pctx.textAlign = 'center'; pctx.textBaseline = 'middle'; pctx.fillText(L, sx, sy + 0.5); }
+  }
+  // shrine marker (square 0,0 corner is the shrine's spot)
+  const [ssx, ssy] = toScreen(0, 0); pctx.strokeStyle = shrineOf(d).hex; pctx.lineWidth = 2; pctx.beginPath(); pctx.arc(ssx, ssy, 7, 0, 7); pctx.stroke();
+  // hover / drag preview
+  if (drag && drag.rect) { const [a, b] = [Math.min(drag.i0, drag.i1), Math.max(drag.i0, drag.i1)], [c, e] = [Math.min(drag.j0, drag.j1), Math.max(drag.j0, drag.j1)];
+    const [sx, sy] = toScreen(a, c); pctx.strokeStyle = '#ffd166'; pctx.lineWidth = 2; pctx.setLineDash([6, 4]); pctx.strokeRect(sx, sy, (b - a + 1) * view.s, (e - c + 1) * view.s); pctx.setLineDash([]);
+    $('planHint').textContent = `${b - a + 1} × ${e - c + 1} squares (${(b - a + 1) * d.cell} × ${(e - c + 1) * d.cell} m)`; }
+  else if (hover) {
+    if (state.tool === 'door') { const e = nearestEdge(hover.x, hover.z); const [a, b] = edgeEnds(e.i, e.j, e.side); pctx.strokeStyle = '#ffd166'; pctx.lineWidth = 4; pctx.beginPath(); pctx.moveTo(...a); pctx.lineTo(...b); pctx.stroke(); }
+    else if (state.tool === 'place' && state.place && state.place.room) { const R = ROOMS.find(r => r.id === state.place.room), i = Math.floor(hover.x), j = Math.floor(hover.z); const [sx, sy] = toScreen(i, j); pctx.strokeStyle = '#ffd166'; pctx.lineWidth = 2; pctx.setLineDash([6, 4]); pctx.strokeRect(sx, sy, R.w * view.s, R.h * view.s); pctx.setLineDash([]); }
+    else if (state.tool !== 'select') { const [sx, sy] = toScreen(Math.floor(hover.x), Math.floor(hover.z)); pctx.strokeStyle = '#ffd166'; pctx.lineWidth = 2; pctx.strokeRect(sx + 1, sy + 1, view.s - 2, view.s - 2); }
+  }
+}
+function edgeEnds(i, j, side) {
+  if (side === 'N') return [toScreen(i, j), toScreen(i + 1, j)];
+  if (side === 'S') return [toScreen(i, j + 1), toScreen(i + 1, j + 1)];
+  if (side === 'W') return [toScreen(i, j), toScreen(i, j + 1)];
+  return [toScreen(i + 1, j), toScreen(i + 1, j + 1)];
+}
+function drawDoor(i, j, side, inner) {
+  const [a, b] = edgeEnds(i, j, side); const m = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+  pctx.strokeStyle = inner ? '#ffd16699' : '#ffd166'; pctx.lineWidth = 2; pctx.setLineDash([3, 3]); pctx.beginPath(); pctx.moveTo(...a); pctx.lineTo(...b); pctx.stroke(); pctx.setLineDash([]);
+  pctx.fillStyle = '#ffd166'; pctx.beginPath(); pctx.arc(m[0], m[1], 3, 0, 7); pctx.fill();
+}
+
+// ---- plan input
+const evPlan = e => { const r = plan.getBoundingClientRect(); return toPlan(e.clientX - r.left, e.clientY - r.top); };
+function thingAt(px, pz) { const f = F0(); if (!f) return null; let best = null, bd = 0.45; for (const t of f.things) { const dd = Math.hypot(t.x - px, t.z - pz); if (dd < bd) { bd = dd; best = t; } } return best; }
+plan.addEventListener('contextmenu', e => e.preventDefault());
+plan.addEventListener('pointerdown', e => {
+  plan.setPointerCapture(e.pointerId);
+  const [px, pz] = evPlan(e);
+  if (e.button === 1 || e.button === 2 || e.shiftKey && e.button === 0) { drag = { pan: true, sx: e.clientX, sy: e.clientY, ox: view.ox, oz: view.oz }; return; }
+  if (!D0()) return;
+  const i = Math.floor(px), j = Math.floor(pz);
+  if (state.tool === 'room') { drag = { rect: true, i0: i, j0: j, i1: i, j1: j, before: beginEdit() }; }
+  else if (state.tool === 'paint' || state.tool === 'erase') { drag = { paint: true, before: beginEdit() }; paintCell(i, j, state.tool === 'paint'); }
+  else if (state.tool === 'door') { const before = beginEdit(); const ed = nearestEdge(px, pz); const f = F0(); const s = doorSet(f); s.has(ed.k) ? s.delete(ed.k) : s.add(ed.k); f.doors = [...s]; endEdit(before); }
+  else if (state.tool === 'place') { placeAt(px, pz, e.altKey); }
+  else if (state.tool === 'select') { const t = thingAt(px, pz); state.sel = t ? t.id : null; if (t) drag = { move: t, dx: t.x - px, dz: t.z - pz, before: beginEdit() }; renderSide(); drawPlan(); queueRebuild(); }
+  drawPlan();
+});
+plan.addEventListener('pointermove', e => {
+  const [px, pz] = evPlan(e); hover = { x: px, z: pz };
+  $('planCoords').textContent = D0() ? `square ${Math.floor(px)}, ${Math.floor(pz)} · game x ${(D0().shrine.x + px * D0().cell).toFixed(0)} z ${(D0().shrine.z + pz * D0().cell).toFixed(0)}` : '—';
+  if (drag && drag.pan) { view.ox = drag.ox - (e.clientX - drag.sx) / view.s; view.oz = drag.oz - (e.clientY - drag.sy) / view.s; }
+  else if (drag && drag.rect) { drag.i1 = Math.floor(px); drag.j1 = Math.floor(pz); }
+  else if (drag && drag.paint) paintCell(Math.floor(px), Math.floor(pz), state.tool === 'paint');
+  else if (drag && drag.move) { const snap = e.altKey ? 0.05 : 0.25; drag.move.x = Math.round((px + drag.dx) / snap) * snap; drag.move.z = Math.round((pz + drag.dz) / snap) * snap; queueRebuild(); }
+  drawPlan();
+});
+const endPlan = () => {
+  if (!drag) return;
+  if (drag.rect) { const f = F0(), s = cellSet(f); const [a, b] = [Math.min(drag.i0, drag.i1), Math.max(drag.i0, drag.i1)], [c, e] = [Math.min(drag.j0, drag.j1), Math.max(drag.j0, drag.j1)];
+    for (let i = a; i <= b; i++) for (let j = c; j <= e; j++) s.add(key(i, j)); f.cells = [...s]; endEdit(drag.before); $('planHint').textContent = ''; }
+  else if (drag.paint || drag.move) endEdit(drag.before);
+  drag = null; drawPlan();
+};
+plan.addEventListener('pointerup', endPlan); plan.addEventListener('pointercancel', endPlan);
+plan.addEventListener('pointerleave', () => { hover = null; drawPlan(); });
+plan.addEventListener('wheel', e => { e.preventDefault(); const [px, pz] = evPlan(e); const k = Math.exp(-e.deltaY * 0.0015); view.s = Math.min(90, Math.max(6, view.s * k)); const [qx, qz] = evPlan(e); view.ox += px - qx; view.oz += pz - qz; drawPlan(); }, { passive: false });
+function paintCell(i, j, on) {
+  const f = F0(), s = cellSet(f), k = key(i, j);
+  if (on) s.add(k); else { s.delete(k); f.things = f.things.filter(t => !(Math.floor(t.x) === i && Math.floor(t.z) === j)); }
+  f.cells = [...s]; queueRebuild(); updateStats();
+}
+function placeAt(px, pz, free) {
+  const p = state.place; if (!p) { setStatus('Pick a room or a thing on the left first.', 'err'); return; }
+  const before = beginEdit(); const f = F0();
+  if (p.room) {
+    const R = ROOMS.find(r => r.id === p.room), i0 = Math.floor(px), j0 = Math.floor(pz), s = cellSet(f);
+    for (let i = 0; i < R.w; i++) for (let j = 0; j < R.h; j++) s.add(key(i0 + i, j0 + j));
+    f.cells = [...s];
+    for (const [kind, name, x, z, yaw] of R.t) f.things.push({ id: uid++, kind: kind === 'p' ? 'prefab' : kind === 'g' ? 'guardian' : 'special', name, x: i0 + x, z: j0 + z, yaw: yaw || 0 });
+  } else {
+    const snap = free ? 0.05 : 0.5;
+    const t = { id: uid++, kind: p.kind, name: p.name, x: Math.round(px / snap) * snap, z: Math.round(pz / snap) * snap, yaw: 0 };
+    if (!free && snap === 0.5 && t.x % 1 === 0) t.x += 0;   // corners and middles both allowed
+    f.things.push(t); state.sel = t.id;
+    if (!cellSet(f).has(key(Math.floor(t.x), Math.floor(t.z)))) { f.cells.push(key(Math.floor(t.x), Math.floor(t.z))); }
+  }
+  endEdit(before); renderSide();
+}
+$('fitBtn').onclick = fitPlan;
+function fitPlan() {
+  const f = F0(); if (!f || !f.cells.length) { view.ox = 4; view.oz = 4; view.s = 26; drawPlan(); return; }
+  let a = 1e9, b = -1e9, c = 1e9, e = -1e9; for (const k of f.cells) { const [i, j] = k.split(',').map(Number); a = Math.min(a, i); b = Math.max(b, i + 1); c = Math.min(c, j); e = Math.max(e, j + 1); }
+  const r = plan.getBoundingClientRect(); view.ox = (a + b) / 2; view.oz = (c + e) / 2; view.s = Math.max(6, Math.min(60, Math.min(r.width / (b - a + 4), r.height / (e - c + 4)))); drawPlan();
+}
+document.addEventListener('keydown', e => {
+  if (e.target.matches('input, select, textarea')) return;
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); (e.shiftKey ? $('redoBtn') : $('undoBtn')).click(); return; }
+  if ((e.key === 'Delete' || e.key === 'Backspace') && state.sel) { deleteSel(); }
+  if (e.key.toLowerCase() === 'r' && state.sel) { const t = selThing(); if (t) { const b = beginEdit(); t.yaw = ((t.yaw || 0) + 90) % 360; endEdit(b); renderSide(); } }
+  if (e.key === 'Escape') { state.sel = null; state.place = null; renderPalette(); renderSide(); drawPlan(); }
+});
+const selThing = () => F0() && F0().things.find(t => t.id === state.sel);
+function deleteSel() { const b = beginEdit(); const f = F0(); f.things = f.things.filter(t => t.id !== state.sel); state.sel = null; endEdit(b); renderSide(); }
+
+// ================================================================ 3D view
+const v3 = $('v3');
+const renderer = new THREE.WebGLRenderer({ canvas: v3, antialias: true }); renderer.outputEncoding = THREE.sRGBEncoding; renderer.setPixelRatio(Math.min(2, devicePixelRatio || 1));
+const scene = new THREE.Scene(); scene.background = new THREE.Color(0x101416);
+scene.add(new THREE.HemisphereLight(0xc8d2dc, 0x2a2622, 0.75));
+const sun = new THREE.DirectionalLight(0xfff1d8, 0.7); sun.position.set(-0.4, 1, 0.5); scene.add(sun);
+const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 2000);
+const controls = new THREE.OrbitControls(camera, v3); controls.enableDamping = true;
+const world = new THREE.Group(); world.scale.z = -1; scene.add(world);       // the game is left-handed
+let built = new THREE.Group(); world.add(built);
+let rebuildQueued = false;
+function queueRebuild() { if (rebuildQueued) return; rebuildQueued = true; requestAnimationFrame(() => { rebuildQueued = false; rebuild3D(); }); }
+const plainMat = { floor: new THREE.MeshLambertMaterial({ color: 0x7d8790 }), wall: new THREE.MeshLambertMaterial({ color: 0x9aa4ad }), pillar: new THREE.MeshLambertMaterial({ color: 0x6f7880 }) };
+const unitBox = new THREE.BoxGeometry(1, 1, 1);
+function instancesOf(e, mats, fallbackMat, fallbackBox) {
+  // one InstancedMesh per mesh in the piece, so hundreds of floor squares stay cheap
+  const g = new THREE.Group();
+  if (e && e.state === 'ok') {
+    e.scene.updateMatrixWorld(true);
+    e.scene.traverse(o => {
+      if (!o.isMesh) return;
+      const im = new THREE.InstancedMesh(o.geometry, o.material, mats.length);
+      const M = new THREE.Matrix4();
+      mats.forEach((m, i) => im.setMatrixAt(i, M.multiplyMatrices(m, o.matrixWorld)));
+      im.instanceMatrix.needsUpdate = true; g.add(im);
+    });
+  } else {
+    const c = fallbackBox.getCenter(new THREE.Vector3()), sz = fallbackBox.getSize(new THREE.Vector3());
+    const local = new THREE.Matrix4().compose(c, new THREE.Quaternion(), sz);
+    const im = new THREE.InstancedMesh(unitBox, fallbackMat, mats.length); const M = new THREE.Matrix4();
+    mats.forEach((m, i) => im.setMatrixAt(i, M.multiplyMatrices(m, local))); im.instanceMatrix.needsUpdate = true; g.add(im);
+  }
+  return g;
+}
+const markerGeo = { guardian: new THREE.SphereGeometry(0.7, 16, 12), special: new THREE.CylinderGeometry(0.9, 0.9, 0.15, 24), prefab: new THREE.BoxGeometry(0.8, 0.8, 0.8) };
+function rebuild3D() {
+  world.remove(built); built.traverse(o => { if (o.isInstancedMesh) o.dispose(); });
+  built = new THREE.Group(); world.add(built);
+  const d = D0(); if (!d) { renderer.render(scene, camera); return; }
+  const only = state.allFloors ? -1 : fl;
+  const savedCeil = state.ceiling; if (!state.allFloors) state.ceiling = savedCeil;
+  const { pieces, things } = buildDungeon(d, only);
+  const fallbacks = { floor: new THREE.Box3(new THREE.Vector3(-0.5, -0.25, -0.5), new THREE.Vector3(0.5, 0, 0.5)), wall: new THREE.Box3(new THREE.Vector3(-0.5, 0, -0.25), new THREE.Vector3(0.5, 1, 0.25)), pillar: new THREE.Box3(new THREE.Vector3(-0.35, 0, -0.35), new THREE.Vector3(0.35, 1, 0.35)) };
+  for (const role of ['floor', 'wall', 'pillar']) {
+    const list = pieces.filter(p => p.role === role && (state.ceiling || !p.ceiling));
+    if (!list.length) continue;
+    const mats = list.map(p => new THREE.Matrix4().compose(p.pos, p.q, p.s));
+    built.add(instancesOf(kitGLB(d.kit[role]), mats, plainMat[role], fallbacks[role]));
+  }
+  const col = new THREE.Color(shrineOf(d).hex);
+  for (const { t, pos, yaw } of things) {
+    let obj = null;
+    const e = t.kind === 'prefab' ? prefabGLBe(t.name) : t.kind === 'guardian' ? guardGLB(t.name) : (SPECIAL[t.name].prefab ? prefabGLBe(SPECIAL[t.name].prefab) : null);
+    if (e && e.state === 'ok') { obj = e.scene.clone(true); }
+    else { obj = new THREE.Mesh(markerGeo[t.kind] || markerGeo.prefab, new THREE.MeshLambertMaterial({ color: t.kind === 'special' ? col : t.kind === 'guardian' ? 0xffb347 : 0x9cc6ff, emissive: t.kind === 'special' ? col.clone().multiplyScalar(0.4) : 0x000000 })); obj.position.y = t.kind === 'guardian' ? 1.2 : 0.4; }
+    const holder = new THREE.Group(); holder.position.copy(pos); holder.quaternion.copy(yawQ(yaw)); holder.add(obj); built.add(holder);
+    if (t.kind === 'special') { const l = new THREE.PointLight(col, 1.2, 10); l.position.set(pos.x, pos.y + 1.6, pos.z); built.add(l); }
+    if (state.sel === t.id) { const bh = new THREE.BoxHelper(holder, 0xffd166); built.add(bh); }
+  }
+  $('v3Info').textContent = `${pieces.length} pieces · ${things.length} things` + (d.kit.floor && SC ? '' : ' · plain stone (no ruins pieces found)');
+}
+let camFloor = -999, camDungeon = null;
+function aimCamera(force) {
+  const d = D0(); if (!d) return;
+  if (!force && camFloor === fl && camDungeon === d.id) return;
+  camFloor = fl; camDungeon = d.id;
+  const f = F0(); let a = 0, b = 8, c = 0, e = 8;
+  if (f.cells.length) { a = 1e9; b = -1e9; c = 1e9; e = -1e9; for (const k of f.cells) { const [i, j] = k.split(',').map(Number); a = Math.min(a, i); b = Math.max(b, i + 1); c = Math.min(c, j); e = Math.max(e, j + 1); } }
+  const cx = d.shrine.x + (a + b) / 2 * d.cell, cz = -(d.shrine.z + (c + e) / 2 * d.cell), y = floorY(d, fl);
+  const span = Math.max(b - a, e - c) * d.cell;
+  controls.target.set(cx, y, cz); camera.position.set(cx + span * 0.6, y + span * 0.9 + 8, cz + span * 0.9 + 8); controls.update();
+}
+$('walkBtn').onclick = () => {
+  const d = D0(), f = F0(); if (!d || !f.cells.length) return;
+  const t = f.things.find(x => x.kind === 'special' && x.name === 'entry') || { x: +f.cells[0].split(',')[0] + 0.5, z: +f.cells[0].split(',')[1] + 0.5 };
+  const x = d.shrine.x + t.x * d.cell, z = -(d.shrine.z + t.z * d.cell), y = floorY(d, fl) + 1.7;
+  camera.position.set(x, y, z); controls.target.set(x + 0.01, y, z - 6); controls.update();
+};
+$('allFloorsBtn').onclick = () => { state.allFloors = !state.allFloors; $('allFloorsBtn').setAttribute('aria-pressed', String(state.allFloors)); queueRebuild(); };
+$('ceilBtn').onclick = () => { state.ceiling = !state.ceiling; $('ceilBtn').setAttribute('aria-pressed', String(state.ceiling)); queueRebuild(); };
+function resize3D() { const r = v3.getBoundingClientRect(); renderer.setSize(Math.max(1, r.width), Math.max(1, r.height), false); camera.aspect = r.width / Math.max(1, r.height); camera.updateProjectionMatrix(); }
+function loop() { controls.update(); renderer.render(scene, camera); requestAnimationFrame(loop); }
+new ResizeObserver(() => { resizePlan(); resize3D(); }).observe($('stage'));
+
+// ================================================================ panels
+function setTool(t) {
+  state.tool = t; document.querySelectorAll('.tool').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.tool === t)));
+  $('toolNote').textContent = {
+    room: 'Drag on the plan to add a rectangle of floor. Walls go up on every open edge by themselves.',
+    paint: 'Drag to add floor one square at a time.',
+    erase: 'Drag to remove floor (and anything standing on it).',
+    door: 'Click the edge between two squares to open a doorway in the wall. Click again to close it.',
+    place: 'Pick a room or thing below, then click the plan. Rooms stamp their floor and things; things snap to half squares (hold Alt for free placement).',
+    select: 'Click a thing to select it, drag to move. R turns it, Delete removes it.',
+  }[t];
+  drawPlan();
+}
+document.querySelectorAll('.tool').forEach(b => b.onclick = () => setTool(b.dataset.tool));
+document.querySelectorAll('#paletteChips button').forEach(b => b.onclick = () => { state.pal = b.dataset.pal; document.querySelectorAll('#paletteChips button').forEach(x => x.setAttribute('aria-pressed', String(x === b))); renderPalette(); });
+$('palSearch').oninput = () => renderPalette();
+const prettyName = n => n.replace(/_\(\d+\)$/, '').replace(/_/g, ' ');
+function palRow(box, label, small, sel, onPick, swatch) {
+  const r = document.createElement('div'); r.className = 'row' + (sel ? ' sel' : ''); r.tabIndex = 0;
+  if (swatch) { const s = document.createElement('span'); s.className = 'sw'; s.style.background = swatch; r.append(s); }
+  const nm = document.createElement('span'); nm.className = 'nm'; nm.textContent = label; r.append(nm);
+  if (small) { const s = document.createElement('small'); s.textContent = small; r.append(s); }
+  r.onclick = onPick; r.onkeydown = e => { if (e.key === 'Enter') onPick(); }; box.append(r);
+}
+function pick(p) { state.place = state.place && JSON.stringify(state.place) === JSON.stringify(p) ? null : p; if (state.place) setTool('place'); renderPalette(); renderSide(); }
+function renderPalette() {
+  const box = $('palette'); box.textContent = ''; const q = $('palSearch').value.trim().toLowerCase();
+  const d = D0(); const isSel = p => state.place && JSON.stringify(state.place) === JSON.stringify(p);
+  if (state.pal === 'rooms') {
+    const theme = d ? d.theme : 'vitality';
+    const groups = [[shrineOf(d || { theme }).name === 'Vitality' ? 'This shrine' : 'This shrine', ROOMS.filter(r => r.theme === theme)], ['Every dungeon', ROOMS.filter(r => r.theme === '*')], ['Other shrines', ROOMS.filter(r => r.theme !== theme && r.theme !== '*')]];
+    for (const [g, list] of groups) {
+      const L = list.filter(r => !q || r.name.toLowerCase().includes(q) || r.desc.toLowerCase().includes(q)); if (!L.length) continue;
+      const h = document.createElement('div'); h.className = 'groupname'; h.textContent = g; box.append(h);
+      for (const r of L) { const s = SHRINES.find(x => x.id === r.theme); palRow(box, r.name, `${r.w}×${r.h}`, isSel({ room: r.id }), () => pick({ room: r.id }), s ? s.hex : '#c8ccd0'); box.lastChild.title = r.desc; }
+    }
+  } else if (state.pal === 'basics') {
+    const h = document.createElement('div'); h.className = 'groupname'; h.textContent = 'Ways in, out and down'; box.append(h);
+    for (const [k, s] of Object.entries(SPECIAL)) if (!q || s.label.toLowerCase().includes(q)) { palRow(box, s.label, '', isSel({ kind: 'special', name: k }), () => pick({ kind: 'special', name: k }), d ? shrineOf(d).hex : '#2aa8ff'); box.lastChild.title = s.note; }
+    const h2 = document.createElement('div'); h2.className = 'groupname'; h2.textContent = 'Game pieces'; box.append(h2);
+    for (const n of BASICS) if (PREFABS[n] != null && (!q || n.toLowerCase().includes(q))) palRow(box, prettyName(n), PIDX && PIDX[n] ? '' : 'no model', isSel({ kind: 'prefab', name: n }), () => pick({ kind: 'prefab', name: n }));
+  } else if (state.pal === 'guardians') {
+    for (const g of GUARDIANS) if (!q || g.label.toLowerCase().includes(q)) palRow(box, g.label, '', isSel({ kind: 'guardian', name: g.key }), () => pick({ kind: 'guardian', name: g.key }), g.model === 'boss' ? '#ff5d5d' : '#ffb347');
+    const n = document.createElement('div'); n.className = 'note'; n.textContent = 'Our restyled guardians. They show up in the game once the server mod gives them a brain; until then they are saved as markers.'; box.append(n);
+  } else {
+    const names = Object.keys(PREFABS).filter(n => !q || n.toLowerCase().includes(q.replace(/\s+/g, '_'))).sort();
+    for (const n of names.slice(0, 250)) palRow(box, prettyName(n), PIDX && PIDX[n] ? '' : 'no model', isSel({ kind: 'prefab', name: n }), () => pick({ kind: 'prefab', name: n }));
+    if (names.length > 250) { const p = document.createElement('div'); p.className = 'note'; p.textContent = `Showing 250 of ${names.length}. Search to narrow it down.`; box.append(p); }
+  }
+}
+// dungeon list + floors
+function renderDungeons() {
+  const box = $('dungeonList'); box.textContent = '';
+  if (!D.length) { const n = document.createElement('div'); n.className = 'note'; n.textContent = 'No dungeons in this map yet.'; box.append(n); }
+  D.forEach((d, i) => palRow(box, d.name, 'T' + d.tier, i === cur, () => { cur = i; fl = 0; state.sel = null; refreshAll(true); }, shrineOf(d).hex));
+}
+$('addDungeon').onclick = () => { const d = newDungeon(); autoKit(d); D.push(d); cur = D.length - 1; fl = 0;
+  const f = d.floors[0]; for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) f.cells.push(key(i, j)); f.things.push({ id: uid++, kind: 'special', name: 'entry', x: 2, z: 2, yaw: 0 });
+  dirty = true; refreshAll(true); setStatus('New dungeon added with an entry hall. Set where its shrine is on the right.', 'ok'); };
+function renderFloors() {
+  const box = $('floorTabs'); box.textContent = ''; const d = D0(); if (!d) return;
+  d.floors.forEach((f, n) => { const b = document.createElement('button'); b.className = 'chip'; b.textContent = 'Floor ' + (n + 1); b.setAttribute('aria-pressed', String(n === fl)); b.onclick = () => { fl = n; state.sel = null; refreshAll(true); }; box.append(b); });
+}
+$('addFloor').onclick = () => { const d = D0(); if (!d) return; const b = beginEdit(); d.floors.push(newFloor()); fl = d.floors.length - 1; endEdit(b); refreshAll(true); setStatus('Floor ' + (fl + 1) + ' added, ' + FLOOR_STEP + ' m below the one above. Link them with "Stairs down" and "Stairs up".', 'ok'); };
+
+function field(label, el) { const f = document.createElement('div'); f.className = 'field'; const l = document.createElement('label'); l.className = 'label'; l.textContent = label; if (el.id) l.htmlFor = el.id; f.append(l, el); return f; }
+function inp(type, value, on, attrs = {}) { const i = document.createElement('input'); i.type = type; i.value = value; Object.assign(i, attrs); i.onchange = () => on(type === 'number' ? +i.value : i.value); return i; }
+function sel(options, value, on) { const s = document.createElement('select'); for (const [v, t] of options) { const o = document.createElement('option'); o.value = v; o.textContent = t; s.append(o); } s.value = value ?? ''; s.onchange = () => on(s.value); return s; }
+function renderSide() {
+  const side = $('side'); side.textContent = ''; const d = D0();
+  const h = document.createElement('h2'); side.append(h);
+  if (!d) { h.textContent = 'No dungeon'; const n = document.createElement('div'); n.className = 'note'; n.textContent = 'Pick a map file, then click "New dungeon".'; side.append(n); return; }
+  const t = selThing();
+  if (t) {
+    h.textContent = t.kind === 'guardian' ? GUARD[t.name].label : t.kind === 'special' ? SPECIAL[t.name].label : prettyName(t.name);
+    const n = document.createElement('div'); n.className = 'note'; n.textContent = t.kind === 'special' ? SPECIAL[t.name].note : t.kind === 'guardian' ? 'A guardian. Saved as a marker for the server mod.' : 'A game piece, spawned as it is.'; side.append(n);
+    const two = document.createElement('div'); two.className = 'two';
+    const set = (k, v) => { const b = beginEdit(); t[k] = v; endEdit(b); };
+    two.append(field('Across (squares)', inp('number', t.x, v => set('x', v), { step: 0.25 })), field('Down (squares)', inp('number', t.z, v => set('z', v), { step: 0.25 })));
+    side.append(two, field('Turn (degrees)', inp('number', t.yaw || 0, v => set('yaw', ((v % 360) + 360) % 360), { step: 15 })));
+    const gx = d.shrine.x + t.x * d.cell, gz = d.shrine.z + t.z * d.cell;
+    const m = document.createElement('div'); m.className = 'mono'; m.textContent = `In the game: x ${gx.toFixed(1)}  y ${floorY(d, fl).toFixed(0)}  z ${gz.toFixed(1)}`; side.append(m);
+    const del = document.createElement('button'); del.className = 'danger'; del.textContent = 'Remove'; del.onclick = deleteSel; side.append(del);
+    const back = document.createElement('button'); back.className = 'small'; back.textContent = 'Dungeon settings'; back.onclick = () => { state.sel = null; renderSide(); drawPlan(); queueRebuild(); }; side.append(back);
+    return;
+  }
+  if (state.place && state.place.room) {
+    const R = ROOMS.find(r => r.id === state.place.room);
+    h.textContent = R.name; const n = document.createElement('div'); n.className = 'note'; n.textContent = `${R.desc} ${R.w} × ${R.h} squares. Click the plan where its top-left corner should go.`; side.append(n);
+  }
+  const hd = document.createElement('h2'); hd.textContent = 'Dungeon'; if (!state.place || !state.place.room) side.removeChild(h); side.append(hd);
+  const edit = (fn) => { const b = beginEdit(); fn(); endEdit(b); renderDungeons(); renderSide(); renderPalette(); };
+  side.append(field('Name', inp('text', d.name, v => edit(() => d.name = v.trim() || d.name), { id: 'dName', maxLength: 50 })));
+  const sw = sel(SHRINES.map(s => [s.id, 'Shrine of ' + s.name]), d.theme, v => edit(() => d.theme = v)); sw.id = 'dTheme';
+  side.append(field('Shrine', sw));
+  const s = shrineOf(d); const bn = document.createElement('div'); bn.className = 'note'; bn.textContent = 'Blessing: ' + s.buff; side.append(bn);
+  const tw = sel(Object.entries(TIERS), String(d.tier), v => edit(() => d.tier = +v)); tw.id = 'dTier';
+  side.append(field('Tier', tw));
+  const two = document.createElement('div'); two.className = 'two';
+  two.append(field('Shrine x', inp('number', d.shrine.x, v => edit(() => d.shrine.x = v), { step: 1 })), field('Shrine z', inp('number', d.shrine.z, v => edit(() => d.shrine.z = v), { step: 1 })));
+  side.append(two);
+  const n1 = document.createElement('div'); n1.className = 'note'; n1.textContent = `Where the shrine stands on the surface. Read the spot off the map editor's coordinates. The dungeon is built ${-DEPTH} m below it, at the plan's circle.`; side.append(n1);
+  const two2 = document.createElement('div'); two2.className = 'two';
+  two2.append(field('Square size (m)', inp('number', d.cell, v => edit(() => d.cell = Math.max(2, Math.min(10, v))), { step: 0.5 })), field('Wall height (m)', inp('number', d.wallHeight, v => edit(() => d.wallHeight = Math.max(2, Math.min(12, v))), { step: 0.5 })));
+  side.append(two2);
+  const kh = document.createElement('h2'); kh.textContent = 'Building pieces'; side.append(kh);
+  const kn = document.createElement('div'); kn.className = 'note';
+  kn.textContent = SC ? 'Pieces of the game world, cloned by the mods and stretched to fit. Ruins pieces are listed first.' : 'Your cache has no map pieces yet, so this shows plain stone. Run build_cache.py so the dungeon can use the game\'s ruins.';
+  side.append(kn);
+  for (const [role, label] of [['floor', 'Floor (and ceiling)'], ['wall', 'Walls'], ['pillar', 'Corners']]) {
+    const list = kitCandidates(role); const opts = list.map(c => [c.key, `${c.t.name.replace(/^Joined Mesh for /i, '').replace(/_/g, ' ')} · ${c.t.size.map(v => v.toFixed(1)).join('×')} m`]);
+    if (d.kit[role] && !list.find(c => c.key === d.kit[role]) && SC && SC.types[d.kit[role]]) opts.unshift([d.kit[role], pieceName(d.kit[role])]);
+    opts.push(['', 'Plain stone (no map piece)']);
+    const s2 = sel(opts, d.kit[role] || '', v => edit(() => d.kit[role] = v || null)); s2.id = 'kit_' + role; side.append(field(label, s2));
+  }
+  const fh = document.createElement('h2'); fh.textContent = 'Floor ' + (fl + 1); side.append(fh);
+  const fn = document.createElement('div'); fn.className = 'note'; fn.textContent = `${F0().cells.length} squares, ${F0().things.length} things, at ${floorY(d, fl)} m.`; side.append(fn);
+  const inl = document.createElement('div'); inl.className = 'inline';
+  if (d.floors.length > 1) { const b = document.createElement('button'); b.className = 'danger small'; b.textContent = 'Remove this floor'; b.onclick = () => { const bb = beginEdit(); d.floors.splice(fl, 1); fl = Math.max(0, fl - 1); endEdit(bb); refreshAll(true); }; inl.append(b); }
+  const del = document.createElement('button'); del.className = 'danger small'; del.textContent = 'Delete dungeon';
+  del.onclick = () => { if (del.dataset.armed) { D.splice(cur, 1); cur = D.length ? 0 : -1; fl = 0; dirty = true; refreshAll(true); return; } del.dataset.armed = 1; del.textContent = 'Click again to delete'; setTimeout(() => { delete del.dataset.armed; del.textContent = 'Delete dungeon'; }, 3000); };
+  inl.append(del); side.append(inl);
+}
+function updateStats() {
+  const box = $('stats'); box.textContent = ''; const d = D0();
+  const add = (k, v) => { const s = document.createElement('span'); const b = document.createElement('b'); b.textContent = v; s.append(k + ' ', b); box.append(s); };
+  add('Dungeons', D.length);
+  if (d) { const ex = exportDungeon(JSON.parse(JSON.stringify(d))); add('Pieces', ex.build.scenery.length); add('Things', ex.build.objects.length); add('Guardians', ex.build.creatures.length); add('Links', ex.build.links.length);
+    const warn = []; if (!d.floors.some(f => f.things.some(t => t.name === 'entry'))) warn.push('no way in'); if (!d.floors.some(f => f.things.some(t => t.name === 'blessing'))) warn.push('no blessing altar'); if (!d.floors.some(f => f.things.some(t => t.name === 'exit'))) warn.push('no way out');
+    if (ex._missing.length) warn.push('plain stone for ' + ex._missing.join(', ') + ' (pick map pieces so the mods can build them)');
+    if (warn.length) add('Missing', warn.join(' · ')); }
+  add('Unsaved', dirty ? 'yes' : 'no');
+}
+function refresh() { renderFloors(); drawPlan(); queueRebuild(); updateStats(); }
+function refreshAll(recenter) { renderDungeons(); renderFloors(); renderSide(); renderPalette(); if (recenter) { fitPlan(); aimCamera(true); } drawPlan(); queueRebuild(); updateStats(); }
+
+// ================================================================ map files
+async function loadMapList(selectName) {
+  try { mapList = await fetch('/api/maps').then(r => r.json()); } catch { mapList = []; }
+  const s = $('mapSel'); s.textContent = '';
+  const o0 = document.createElement('option'); o0.value = ''; o0.textContent = mapList.length ? 'Choose a saved map…' : 'No saved maps yet (save one in the map editor)'; s.append(o0);
+  for (const m of mapList) { const o = document.createElement('option'); o.value = m.name; o.textContent = m.name.replace(/\.wfmap\.json$/, ''); s.append(o); }
+  if (selectName) s.value = selectName;
+}
+$('mapSel').onchange = () => { const n = $('mapSel').value; if (!n) return; if (dirty && !confirmLeave()) { $('mapSel').value = MAPNAME || ''; return; } openMap(n); };
+let leaveArmed = false;
+function confirmLeave() { if (leaveArmed) { leaveArmed = false; return true; } leaveArmed = true; setStatus('You have unsaved changes. Pick the map again to drop them, or save first.', 'err'); setTimeout(() => leaveArmed = false, 4000); return false; }
+async function openMap(name) {
+  try {
+    const m = await fetch('/api/maps/' + encodeURIComponent(name)).then(r => { if (!r.ok) throw new Error(r.status); return r.json(); });
+    if (m.format !== 'worldforge-map') throw new Error('not a WorldForge map');
+    MAP = m; MAPNAME = name;
+    D = (m.dungeons || []).map(x => ({ id: x.id, name: x.name, theme: x.theme, tier: x.tier || 1, shrine: { x: x.shrine?.x ?? 0, z: x.shrine?.z ?? 0 }, cell: x.cell || 4, wallHeight: x.wallHeight || 4,
+      kit: x.kit || { floor: null, wall: null, pillar: null }, floors: (x.floors || [newFloor()]).map(f => ({ cells: f.cells || [], doors: f.doors || [], things: (f.things || []).map(t => ({ ...t, id: uid++ })) })) }));
+    D.forEach(autoKit);
+    cur = D.length ? 0 : -1; fl = 0; undoStack = []; redoStack = []; dirty = false; syncUndo();
+    history.replaceState(null, '', '?map=' + encodeURIComponent(name));
+    refreshAll(true); setStatus('Opened ' + name + (D.length ? ` (${D.length} dungeon${D.length > 1 ? 's' : ''}).` : '. It has no dungeons yet.'), 'ok');
+  } catch (e) { setStatus('That map didn’t open: ' + e.message, 'err'); }
+}
+$('saveBtn').onclick = async () => {
+  if (!MAP) { setStatus('Pick a map file first. Save one from the map editor if you have none.', 'err'); return; }
+  // reread the file so changes made in the map editor since we opened it are kept
+  let m = MAP; try { m = await fetch('/api/maps/' + encodeURIComponent(MAPNAME)).then(r => r.json()); } catch {}
+  m.dungeons = D.map(d => { const ex = exportDungeon(JSON.parse(JSON.stringify(d))); delete ex._missing; ex.floors = d.floors.map(f => ({ cells: f.cells, doors: f.doors, things: f.things.map(({ id, ...t }) => t) })); return ex; });
+  try {
+    const r = await fetch('/api/maps/' + encodeURIComponent(MAPNAME), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(m, null, 1) });
+    const j = await r.json(); if (!r.ok) throw new Error(j.error || r.status);
+    MAP = m; dirty = false; updateStats(); setStatus('Saved into ' + j.path, 'ok');
+  } catch (e) { setStatus('Couldn’t save: ' + e.message + '. Is the WorldForge window still open?', 'err'); }
+};
+window.addEventListener('beforeunload', e => { if (dirty) { e.preventDefault(); e.returnValue = ''; } });
+
+// ================================================================ boot
+async function boot() {
+  try { PREFABS = await fetch('prefabs.json').then(r => r.json()); } catch { PREFABS = {}; }
+  try { SC = await fetch('/cache/scenery/index.json').then(r => { if (!r.ok) throw 0; return r.json(); }); } catch { SC = null; }
+  try { PIDX = await fetch('/cache/prefabs/index.json').then(r => { if (!r.ok) throw 0; return r.json(); }); } catch { PIDX = null; }
+  const want = new URLSearchParams(location.search).get('map');
+  await loadMapList(want);
+  setTool('room'); renderPalette(); resizePlan(); resize3D();
+  if (want) await openMap(want); else refreshAll(true);
+  if (!SC) setStatus('No map pieces in your cache yet: dungeons show as plain stone. Run build_cache.py to use the game\'s ruins.', 'err');
+  requestAnimationFrame(loop);
+}
+boot();
+</script>
+</body>
+</html>

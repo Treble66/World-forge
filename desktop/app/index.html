@@ -193,6 +193,7 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
         <button class="primary" id="saveBtn">Save to maps folder</button>
         <button id="copyBtn">Copy map file</button>
         <button id="loadBtn">Open a map file…</button>
+        <button id="dungeonBtn">Dungeons…</button>
         <input type="file" id="fileIn" accept=".json,application/json" hidden>
       </div>
     </div>
@@ -221,6 +222,7 @@ const setStatus = (msg, cls = '') => { const s = $('outStatus'); s.textContent =
 let BASE, H;                       // heights in metres, row-major [z][x]
 const state = { tool: 'raise', radius: 30, strength: 30, kind: 'spawner', place: null, sel: null, grid: false, diff: false };
 let strokes = [], objects = [], undoStack = [], redoStack = [], uid = 1;
+let dungeons = null;              // made in the dungeon maker (dungeon.html); kept as they are
 let PREFABS = {};
 
 // ================================================================ terrain brushes (the mods run exactly these on the full grid)
@@ -1276,6 +1278,7 @@ function mapFile() {
       if (isSpawner(o.prefab)) Object.assign(r, { creature: o.creature || '', max: o.max ?? 3, respawnMinutes: o.respawnMinutes ?? 10 });
       return r;
     }),
+    ...(dungeons ? { dungeons } : {}),
   };
 }
 function loadMap(m) {
@@ -1289,12 +1292,15 @@ function loadMap(m) {
   objects = (m.objects || []).map(o => ({ id: uid++, prefab: o.prefab, hash: o.hash, x: o.pos[0], y: o.pos[1], z: o.pos[2], ground: !!o.ground, dy: o.dy || 0, yaw: o.yaw || 0, scale: o.scale ?? 1,
     ...(o.string ? { string: o.string } : {}), ...(o.creature != null ? { creature: o.creature, max: o.max, respawnMinutes: o.respawnMinutes } : {}) }));
   objects.push(...sceneryObjs);
+  dungeons = Array.isArray(m.dungeons) ? m.dungeons : null;
   $('mapName').value = m.name || ''; $('mapUrl').value = m.url || '';
   undoStack = []; redoStack = []; syncUndo(); state.sel = null;
   replayAll(); rebuildMarkers(); renderSide(); afterChange();
 }
 const fileName = () => (($('mapName').value.trim() || 'map').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'map') + '.wfmap.json';
 $('saveBtn').onclick = async () => {
+  // the dungeon maker writes dungeons straight into the saved file: keep its latest ones
+  try { const old = await fetch('/api/maps/' + encodeURIComponent(fileName())).then(r => r.ok ? r.json() : null); if (old && Array.isArray(old.dungeons)) dungeons = old.dungeons; } catch {}
   const text = JSON.stringify(mapFile(), null, 1);
   try {
     const r = await fetch('/api/maps/' + encodeURIComponent(fileName()), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: text });
@@ -1321,6 +1327,11 @@ $('copyBtn').onclick = async () => {
   catch { setStatus('Couldn’t copy here. Save the map file instead.', 'err'); }
 };
 $('loadBtn').onclick = () => $('fileIn').click();
+$('dungeonBtn').onclick = async () => {
+  // the dungeon maker works on the saved file, so save first
+  $('saveBtn').click(); await new Promise(r => setTimeout(r, 400));
+  location.href = 'dungeon.html?map=' + encodeURIComponent(fileName());
+};
 $('fileIn').onchange = async () => {
   const f = $('fileIn').files[0]; if (!f) return;
   try { loadMap(JSON.parse(await f.text())); setStatus('Opened ' + f.name + '.', 'ok'); } catch (e) { setStatus('That file didn’t open: ' + e.message, 'err'); }
@@ -1343,7 +1354,7 @@ function afterChange() {
   const scn = objects.filter(o => o.kind === 'scenery').length;
   const size = JSON.stringify(mapFile()).length;
   $('stats').innerHTML = '';
-  for (const [k, v] of [['Brush strokes', strokes.length], ['Brush dabs', dabs], ['Spawners', sp], ['Other things', objects.length - sp - scn], ['Map pieces placed', scn], ['Map pieces removed', removed.size], ['File size', size > 1e6 ? (size / 1e6).toFixed(1) + ' MB' : Math.ceil(size / 1024) + ' KB']]) {
+  for (const [k, v] of [['Dungeons', dungeons ? dungeons.length : 0], ['Brush strokes', strokes.length], ['Brush dabs', dabs], ['Spawners', sp], ['Other things', objects.length - sp - scn], ['Map pieces placed', scn], ['Map pieces removed', removed.size], ['File size', size > 1e6 ? (size / 1e6).toFixed(1) + ' MB' : Math.ceil(size / 1024) + ' KB']]) {
     const s = document.createElement('span'); const b = document.createElement('b'); b.textContent = v; s.append(k + ' ', b); $('stats').append(s);
   }
   try { localStorage.setItem('worldforge.draft', JSON.stringify(mapFile())); } catch {}

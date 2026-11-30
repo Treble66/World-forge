@@ -1,0 +1,7 @@
+Observer Guardian, Roller Guardian and Boss Guardian
+by guillaume.biju-duval (https://sketchfab.com/guillaume.biju-duval)
+licensed CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
+Restyled for A Township Tale (ruin stone, blue crystal glow, ore and dark steel variants, 512 px textures).
+Originals:
+  https://sketchfab.com/3d-models/roller-guardian-fa70bc41e06a4b6cb4f0ec29660169f1
+  https://sketchfab.com/3d-models/boss-guardian-2498aca3522b45a5bb1d82a8c1d37879
