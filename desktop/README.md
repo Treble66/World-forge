@@ -34,6 +34,7 @@ Delete the `cache` folder (or run `py build_cache.py` again).
 
 - `py build_cache.py --no-textures`: much quicker and lighter; scenery gets flat colours.
 - `py serve.py --port 9000 --no-browser`
+- `./worldforge.sh --find "player|avatar"` (or `py find_models.py --find=player`): searches all the game's files, not only the Resources prefabs, for models whose name matches, and exports each one to `cache/found/` with a list in `found.txt`. Skinned meshes are exported in their bind pose; by default only matches with a skinned mesh are kept (`--all` keeps all of them).
 
 ## What's in the cache
 
