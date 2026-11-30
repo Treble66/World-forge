@@ -44,4 +44,8 @@ if [ ! -f cache/terrain.bin ]; then
   fi
 fi
 [ -x .venv/bin/python ] && PY="$(pwd)/.venv/bin/python"
+if [ ! -f cache/prefabs/index.json ] && [ -n "$GAME" ]; then
+  echo "Adding full-detail models of the placeable things to the cache (one time)..."
+  "$PY" build_cache.py --prefabs-only "$GAME"
+fi
 exec "$PY" serve.py

@@ -14,5 +14,9 @@ if not exist cache\terrain.bin (
   pause
   exit /b 1
 )
+if not exist cache\prefabs\index.json (
+  echo Adding full-detail models of the placeable things to the cache ^(one time^)...
+  py build_cache.py --prefabs-only %*
+)
 py serve.py
 pause

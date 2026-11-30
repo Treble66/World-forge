@@ -285,11 +285,15 @@ const controls = new THREE.OrbitControls(camera, canvas);
 controls.enableDamping = true; controls.maxPolarAngle = Math.PI * 0.495; controls.maxDistance = 6500; controls.minDistance = 8;
 scene.add(new THREE.HemisphereLight(0xdfeaf2, 0x3d3a2c, 0.75));
 const sun = new THREE.DirectionalLight(0xfff1d8, 0.95); sun.position.set(-0.5, 1, 0.35); scene.add(sun);
+// Unity's axes are left-handed and three.js's right-handed: the world is drawn inside a group mirrored on z, so everything
+// inside it (terrain, scenery, pins, brush ring) uses the game's own coordinates and still looks the right way round.
+const world = new THREE.Group(); world.scale.z = -1; scene.add(world);
+const G2V = (x, y, z) => new THREE.Vector3(x, y, -z);          // game coordinates -> view coordinates
 
 // ---- the ground at full detail (1 m), drawn as 128 m tiles that get coarser with distance
 const T = 128, NT = 32;                     // 32 x 32 tiles cover the 4096 m square
 const STEPS = [1, 2, 4, 8, 16, 32];
-const terrainGroup = new THREE.Group(); scene.add(terrainGroup);
+const terrainGroup = new THREE.Group(); world.add(terrainGroup);
 const terrainMat = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
 const ttiles = [];                          // {mesh, step, dirty}
 for (let tz = 0; tz < NT; tz++) for (let tx = 0; tx < NT; tx++) ttiles.push({ tx, tz, mesh: null, step: 0, dirty: true });
@@ -353,7 +357,7 @@ function buildTile(t, step) {
 }
 function wantedStep(t) {
   const cx = ORIGIN + (t.tx + 0.5) * T, cz = ORIGIN + (t.tz + 0.5) * T;
-  const d = Math.max(0, Math.hypot(camera.position.x - cx, camera.position.z - cz) - T * 0.7);
+  const d = Math.max(0, Math.hypot(camera.position.x - cx, -camera.position.z - cz) - T * 0.7);
   const h = Math.max(0, camera.position.y - hAt((t.tx + 0.5) * T, (t.tz + 0.5) * T));
   const e = Math.hypot(d, h * 0.6);
   return e < 140 ? 1 : e < 320 ? 2 : e < 700 ? 4 : e < 1400 ? 8 : e < 2600 ? 16 : 32;
@@ -378,7 +382,7 @@ function markAllDirty() { for (const t of ttiles) t.dirty = true; }
 // brush ring and chunk grid
 const ringGeo = new THREE.BufferGeometry(); ringGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(97 * 3), 3));
 const ring = new THREE.Line(ringGeo, new THREE.LineBasicMaterial({ color: 0xffffff, depthTest: false, transparent: true, opacity: 0.9 }));
-ring.renderOrder = 5; ring.visible = false; scene.add(ring);
+ring.renderOrder = 5; ring.visible = false; world.add(ring);
 function drawRing(x, z) {
   const a = ringGeo.attributes.position.array, r = state.radius;
   for (let q = 0; q <= 96; q++) { const t = q / 96 * Math.PI * 2, px = x + Math.cos(t) * r, pz = z + Math.sin(t) * r; a[q * 3] = px; a[q * 3 + 1] = heightAt(H, px, pz) + 0.6; a[q * 3 + 2] = pz; }
@@ -387,7 +391,7 @@ function drawRing(x, z) {
 let gridLines = null;
 function toggleGrid() {
   state.grid = !state.grid; $('gridBtn').setAttribute('aria-pressed', String(state.grid));
-  if (gridLines) { scene.remove(gridLines); gridLines.geometry.dispose(); gridLines = null; }
+  if (gridLines) { world.remove(gridLines); gridLines.geometry.dispose(); gridLines = null; }
   if (!state.grid) return;
   const pts = [];
   for (let c = -2048; c <= 2048; c += 64) for (let s = -2048; s < 2048; s += 16) {
@@ -396,7 +400,7 @@ function toggleGrid() {
   }
   const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
   gridLines = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.18 }));
-  scene.add(gridLines);
+  world.add(gridLines);
 }
 
 // object markers
@@ -409,12 +413,12 @@ function markerMats() {
   MK.item = new THREE.MeshLambertMaterial({ color: new THREE.Color(css('--item')) });
   MK.sel = new THREE.MeshBasicMaterial({ color: 0xffffff });
 }
-const markers = new THREE.Group(); scene.add(markers);
+const markers = new THREE.Group(); world.add(markers);
 const isSpawner = name => /spawn|population/i.test(name);
 const CREATURE = /^(babu|dais|wyrm|turabada|spriggull|gotera|phantom|dragonfly|firebug|wolf|bear|crab|golem|wisp|pigeon|mole|spider|skeleton|fern|death_fern|mother_fern|vine_attack)/i;
 function objY(o) { return o.ground ? heightAt(H, o.x, o.z) + (o.dy || 0) : o.y; }
 // ---------------------------------------------------------------- the world's scenery from your local cache: 128 m tiles, three detail levels
-const scenery = new THREE.Group(); scene.add(scenery);
+const scenery = new THREE.Group(); world.add(scenery);
 let WIDX = null; const wtiles = []; let wloading = 0;
 const gltf = new THREE.GLTFLoader();
 // materials from the cache can need two extras the standard material doesn't do:
@@ -463,7 +467,7 @@ async function loadScenery() {
 }
 function sceneryLevel(t) {
   const cx = WIDX.origin + (t.x + 0.5) * WIDX.tile, cz = WIDX.origin + (t.z + 0.5) * WIDX.tile;
-  const d = Math.max(0, Math.hypot(camera.position.x - cx, camera.position.z - cz) - WIDX.tile * 0.7);
+  const d = Math.max(0, Math.hypot(camera.position.x - cx, -camera.position.z - cz) - WIDX.tile * 0.7);
   const h = Math.max(0, camera.position.y - controls.target.y);
   const e = Math.hypot(d, h * 0.5);
   let L = e < 220 ? 0 : e < 650 ? 1 : 2;
@@ -546,7 +550,31 @@ function partGeometry(name) {
   g.computeBoundingBox();
   return (geoCache[name] = g);
 }
+// full-detail, textured models of placeable things from the local cache (built by build_cache.py)
+let PIDX = null; const PGLB = {}; let prefabRefresh = false;
+async function loadPrefabIndex() {
+  try { PIDX = await fetch('/cache/prefabs/index.json').then(r => { if (!r.ok) throw 0; return r.json(); }); } catch { PIDX = null; }
+}
+function prefabGLB(name) {
+  if (!PIDX || !PIDX[name]) return null;
+  let e = PGLB[name];
+  if (!e) {
+    e = PGLB[name] = { state: 'loading', scene: null };
+    gltf.load('/cache/prefabs/' + encodeURIComponent(PIDX[name]), g => { fixMaterials(g.scene); e.scene = g.scene; e.state = 'ok'; prefabLoaded(); },
+      undefined, () => { e.state = 'fail'; prefabLoaded(); });
+  }
+  return e;
+}
+function prefabLoaded() {
+  if (prefabRefresh) return; prefabRefresh = true;
+  requestAnimationFrame(() => { prefabRefresh = false; rebuildMarkers(); pv.key = null; updatePreview(); });
+}
 function partMesh(name) {
+  const e = prefabGLB(name);
+  if (e && e.state === 'ok') return e.scene.clone(true);
+  return flatPartMesh(name);
+}
+function flatPartMesh(name) {
   const g = partGeometry(name);
   if (!g || g === 'wait') return null;
   return new THREE.Mesh(g, CAT.parts[name].mesh.groups.map(([, , gid]) => groupMat(gid)));
@@ -582,7 +610,7 @@ function modelFor(o) {
       const p = ATT.decode(o.string);
       assemble(p, new THREE.Matrix4().makeRotationFromQuaternion(new THREE.Quaternion(...p.rotation).normalize()), g, true);
     } catch {}
-  } else if (CAT.parts[o.prefab]) {
+  } else if (CAT.parts[o.prefab] || (PIDX && PIDX[o.prefab])) {
     const m = partMesh(o.prefab); if (m) g.add(m);
   }
   if (!g.children.length) return null;
@@ -617,7 +645,7 @@ function loop() {
   { const d = camera.position.distanceTo(controls.target); scene.fog.near = Math.max(1200, d * 1.4); scene.fog.far = scene.fog.near + 3500 + d; }
   updateTerrain(painting ? 2 : 8); updateScenery();
   const px = 2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) / Math.max(1, canvas.clientHeight);
-  for (const m of markers.children) { const pin = m.userData.pinObj; pin.scale.setScalar(Math.max(0.08, 5 * px * camera.position.distanceTo(m.position))); }
+  for (const m of markers.children) { const pin = m.userData.pinObj; pin.scale.setScalar(Math.max(0.08, 5 * px * camera.position.distanceTo(G2V(m.position.x, m.position.y, m.position.z)))); }
   renderer.render(scene, camera);
   thumbTick();
   const now = performance.now(); drawPreview((now - (loop.last || now)) / 1000); loop.last = now;
@@ -625,8 +653,8 @@ function loop() {
 }
 function goTo(x, z, dist = 420) {
   const y = heightAt(H, x, z);
-  controls.target.set(x, y, z);
-  camera.position.set(x + dist * 0.55, y + dist * 0.6, z + dist * 0.6);
+  controls.target.copy(G2V(x, y, z));
+  camera.position.copy(G2V(x + dist * 0.55, y + dist * 0.6, z - dist * 0.6));
 }
 
 // ---- picking: march the camera ray over the height grid (much faster than ray-testing two million triangles)
@@ -635,7 +663,7 @@ function pickGround(cx, cy) {
   const r = canvas.getBoundingClientRect();
   ndc.set(((cx - r.left) / r.width) * 2 - 1, -((cy - r.top) / r.height) * 2 + 1);
   ray.setFromCamera(ndc, camera);
-  const o = ray.ray.origin, d = ray.ray.direction;
+  const o = ray.ray.origin.clone(), d = ray.ray.direction.clone(); o.z = -o.z; d.z = -d.z;     // into game coordinates
   let prev = 0, step = 2;
   for (let t = 0; t < 14000; t += step) {
     const x = o.x + d.x * t, z = o.z + d.z * t, y = o.y + d.y * t;
@@ -652,7 +680,7 @@ function pickGround(cx, cy) {
 function pickMarker(cx, cy) {
   const r = canvas.getBoundingClientRect(); let best = null, bd = 22; const v = new THREE.Vector3();
   for (const m of markers.children) {
-    const pin = m.userData.pinObj; v.copy(m.position); v.y += pin.position.y + 3.6 * pin.scale.y; v.project(camera); if (v.z > 1) continue;
+    const pin = m.userData.pinObj; v.set(m.position.x, m.position.y, -m.position.z); v.y += pin.position.y + 3.6 * pin.scale.y; v.project(camera); if (v.z > 1) continue;
     const d = Math.hypot(r.left + (v.x + 1) / 2 * r.width - cx, r.top + (1 - v.y) / 2 * r.height - cy);
     if (d < bd) { bd = d; best = m.userData.id; }
   }
@@ -782,12 +810,13 @@ function updatePreview() {
   const key = pl.prefab + '|' + (pl.string || '');
   if (pv.key === key && pv.model) return;
   if (!pv.renderer) { pv.renderer = new THREE.WebGLRenderer({ canvas: pvCanvas, antialias: true, alpha: true }); pv.renderer.outputEncoding = THREE.sRGBEncoding; pv.renderer.setPixelRatio(Math.min(2, devicePixelRatio || 1)); pv.renderer.setSize(240, 150, false); }
-  if (pv.model) pv.scene.remove(pv.model);
+  if (!pv.mir) { pv.mir = new THREE.Group(); pv.mir.scale.z = -1; pv.scene.add(pv.mir); }
+  if (pv.model) pv.mir.remove(pv.model);
   pv.model = modelFor({ prefab: pl.prefab, string: pl.string, yaw: 0, scale: 1 });
   pv.key = pv.model ? key : null;
   $('previewName').textContent = pretty(pl.prefab) + (pv.model ? '' : ' (no model yet)');
   if (!pv.model) return;
-  pv.scene.add(pv.model);
+  pv.mir.add(pv.model); pv.mir.updateMatrixWorld(true);
   const b = new THREE.Box3().setFromObject(pv.model), c = b.getCenter(new THREE.Vector3()), r = Math.max(0.05, b.getSize(new THREE.Vector3()).length() / 2);
   pv.center = c; pv.r = r;
 }
@@ -816,17 +845,21 @@ function thumbFor(name) {
 function drawThumb(name) {
   if (!CAT) return 'later';
   const part = CAT.parts[name];
-  if (!part || !part.mesh) return null;
-  if (part.mesh.chunk != null && MCHUNKS[part.mesh.chunk] === undefined) { loadMChunk(part.mesh.chunk); return 'later'; }
+  if (PIDX && PIDX[name]) { const e = prefabGLB(name); if (e.state === 'loading') return 'later'; }
+  else {
+    if (!part || !part.mesh) return null;
+    if (part.mesh.chunk != null && MCHUNKS[part.mesh.chunk] === undefined) { loadMChunk(part.mesh.chunk); return 'later'; }
+  }
   const m = modelFor({ prefab: name, yaw: 0, scale: 1 });
   if (!m) return null;
   if (!TH.r) { TH.r = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true }); TH.r.setSize(96, 96); TH.r.outputEncoding = THREE.sRGBEncoding; }
-  TH.scene.add(m);
+  if (!TH.mir) { TH.mir = new THREE.Group(); TH.mir.scale.z = -1; TH.scene.add(TH.mir); }
+  TH.mir.add(m); TH.mir.updateMatrixWorld(true);
   const b = new THREE.Box3().setFromObject(m), c = b.getCenter(new THREE.Vector3()), r = Math.max(0.02, b.getSize(new THREE.Vector3()).length() / 2);
   const d = r / Math.sin(THREE.MathUtils.degToRad(15)) * 1.02;
   TH.cam.position.set(c.x + d * 0.62, c.y + d * 0.42, c.z + d * 0.66); TH.cam.near = d / 100; TH.cam.far = d * 4; TH.cam.updateProjectionMatrix(); TH.cam.lookAt(c);
   TH.r.render(TH.scene, TH.cam);
-  TH.scene.remove(m);
+  TH.mir.remove(m);
   return TH.r.domElement.toDataURL('image/png');
 }
 function thumbTick() {
@@ -1064,6 +1097,7 @@ async function boot() {
   let draft = null; try { draft = JSON.parse(localStorage.getItem('worldforge.draft') || 'null'); } catch {}
   if (draft && (draft.terrain?.strokes?.length || draft.objects?.length)) { try { loadMap(draft); setStatus('Picked up where you left off.', 'ok'); } catch {} }
   else afterChange();
+  await loadPrefabIndex();
   renderPrefabs(); renderSide();
   goTo(...TOWN, 700);
   loadModels(); loadScenery();

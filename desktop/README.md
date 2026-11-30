@@ -36,6 +36,7 @@ Delete the `cache` folder (or run `py build_cache.py` again).
 
 - `terrain.bin`: the overworld ground, 4097 × 4097 heights, 1 m apart.
 - `world/t_X_Z_lK.glb`: scenery for each 128 m tile at detail level K (0 = full, 1 = medium, 2 = far), standard glTF files.
+- `prefabs/*.glb`: every placeable thing at full detail, used for the list pictures, the preview and placed objects.
 - `tex/`: the textures they use.
 - `terrain_material.txt`: what the ground's paint system (MegaSplat) uses; this is for the paint brush that's coming next.
 - `log.txt`: what happened; send it along if something looks wrong.

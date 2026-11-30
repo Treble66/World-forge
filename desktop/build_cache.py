@@ -5,6 +5,7 @@ WorldForge Desktop - cache builder. Reads YOUR copy of A Township Tale and saves
     py build_cache.py                      (game folder next to this one: ..\\A Township Tale)
     py build_cache.py "D:\\Games\\A Township Tale"
     py build_cache.py --no-textures        (faster, much less memory: flat colours only)
+    py build_cache.py --prefabs-only       (just the placeable things, keeps the world you already have)
 
 Needs:  py -m pip install UnityPy
 
@@ -13,6 +14,7 @@ Writes
   cache\\terrain_material.txt     what the ground's MegaSplat material uses (for the paint brush, later)
   cache\\world\\index.json        scenery tiles (128 m) and their detail levels
   cache\\world\\t_X_Z_lK.glb       scenery for one tile at detail level K (0 = full, 1 = medium, 2 = far)
+  cache\\prefabs\\*.glb           every placeable thing at full detail (for the lists, previews and placed objects)
   cache\\tex\\*.jpg|png           every texture the scenery uses, once (max 1024 px)
   cache\\bundles.json             which game file holds what (makes the next run quicker)
   cache\\log.txt
@@ -341,6 +343,10 @@ def emit(level, mat, P, used, Nn, U, R, tri_idx, nmat, cx, cz, flip, Cc=None):
     materials_used[mk] = mat
     pr = t.get(mk)
     if pr is None: pr = t[mk] = Prim()
+    put_piece(pr, P, used, Nn, U, R, tri_idx, nmat, flip, Cc)
+    stats["tris"][level] += len(tri_idx)
+
+def put_piece(pr, P, used, Nn, U, R, tri_idx, nmat, flip, Cc=None):
     base = pr.count
     remap = {v: k for k, v in enumerate(used)}
     for k, i in enumerate(used):
@@ -362,7 +368,6 @@ def emit(level, mat, P, used, Nn, U, R, tri_idx, nmat, cx, cz, flip, Cc=None):
         if flip: pr.idx.extend((base + remap[a], base + remap[c], base + remap[b]))
         else: pr.idx.extend((base + remap[a], base + remap[b], base + remap[c]))
     pr.count += len(used)
-    stats["tris"][level] += len(tri_idx)
 
 def process_bundle(objs):
     tr_data, lodgroups, renderers = {}, [], []
@@ -521,6 +526,98 @@ def unload(env, before_files, before_cabs):
         for k in list(cabs.keys()):
             if k not in before_cabs: cabs.pop(k, None)
 
+# ---------------------------------------------------------------- placeable things (the game's Resources prefabs), full detail with textures
+LOD_NAME = re.compile(r"(_|\s|^)LOD[1-9]\d*$", re.I)
+PREFAB_MAX_VERTS = 120000
+def export_prefabs(UnityPy):
+    names_file = os.path.join(HERE, "app", "prefabs.json")
+    wanted = json.load(open(names_file)) if os.path.exists(names_file) else {}
+    norm = lambda n: re.sub(r"[^a-z0-9]", "", (n or "").lower())
+    want = {norm(n): n for n in wanted}
+    files = [os.path.join(DATA, f) for f in os.listdir(DATA) if f == "resources.assets" or (f.startswith("sharedassets") and f.endswith(".assets")) or f.startswith("globalgamemanagers")]
+    files += [f + ".resS" for f in list(files) if os.path.exists(f + ".resS")]
+    t0 = time.time()
+    log("placeable things: loading the game's Resources (can take a few minutes)...")
+    env = UnityPy.load(*sorted(set(files)))
+    found = {}
+    for obj in env.objects:
+        if obj.type.name != "ResourceManager": continue
+        try:
+            rm = parse(obj)
+            for path, pptr in pairs(rm.m_Container):
+                k = norm(path.rsplit("/", 1)[-1])
+                if k in want and want[k] not in found:
+                    r = reader(pptr)
+                    if r is not None and r.type.name == "GameObject": found[want[k]] = r
+        except Exception as e:
+            log("  ResourceManager read failed:", e)
+    log(f"placeable things: {len(found)} of {len(wanted)} found ({time.time() - t0:.0f} s)")
+    out_dir = os.path.join(CACHE, "prefabs"); os.makedirs(out_dir, exist_ok=True)
+    index, failed = {}, 0
+    for i, (name, gor) in enumerate(sorted(found.items())):
+        try:
+            prims = {}; nverts = [0]
+            # renderers listed in a LODGroup's lower levels are skipped; keep LOD0
+            def walk(go, M):
+                if not getattr(go, "m_IsActive", True) and M is not None: return
+                tr = mf = mr = smr = lodg = None
+                for c in comps(go):
+                    t = c.type.name
+                    if t in ("Transform", "RectTransform") and tr is None: tr = parse(c)
+                    elif t == "MeshFilter" and mf is None: mf = parse(c)
+                    elif t == "MeshRenderer" and mr is None: mr = parse(c)
+                    elif t == "SkinnedMeshRenderer" and smr is None: smr = parse(c)
+                    elif t == "LODGroup" and lodg is None: lodg = parse(c)
+                if tr is None: return
+                local = trs(v3(tr.m_LocalPosition), v4(tr.m_LocalRotation), v3(tr.m_LocalScale))
+                W = [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0]] if M is None else mul(M, local)     # the prefab root sits at the origin
+                if lodg is not None:
+                    for L in list(getattr(lodg, "m_LODs", []) or [])[1:]:
+                        for r in getattr(L, "renderers", []) or []:
+                            skip_r.add(getattr(getattr(r, "renderer", r), "m_PathID", 0))
+                rend = mr or smr
+                gname = getattr(go, "m_Name", "")
+                if rend is not None and getattr(rend, "m_Enabled", True) and not LOD_NAME.search(gname) and not SKIP_NAME.search(gname):
+                    mesh_r = reader(smr.m_Mesh) if (mr is None and smr is not None) else (reader(mf.m_Mesh) if mf is not None else None)
+                    rid = None
+                    for c in comps(go):
+                        if c.type.name in ("MeshRenderer", "SkinnedMeshRenderer"): rid = c.path_id; break
+                    md = mesh_data(mesh_r) if mesh_r is not None and rid not in skip_r else None
+                    if md:
+                        V, Nn, U, R, subs, Cc = md
+                        nverts[0] += len(V)
+                        if nverts[0] > PREFAB_MAX_VERTS: raise RuntimeError("too big")
+                        nmat, det = normal_matrix(W)
+                        if nmat is not None:
+                            mats = list(rend.m_Materials or [])
+                            for si, tri in enumerate(subs):
+                                mat = material(mats[min(si, len(mats) - 1)]) if mats else None
+                                if mat and mat.get("skip"): continue
+                                tri = [tuple(t) for t in tri]
+                                got = add_piece(0, None, V, Nn, U, R, tri, W, nmat, det < 0)
+                                if not got: continue
+                                P, used, size, cx, cz = got
+                                mk = mat["key"] if mat else "none"
+                                pr = prims.get(mk)
+                                if pr is None: pr = prims[mk] = (mat, Prim())
+                                put_piece(pr[1], P, used, Nn, U, R, tri, nmat, det < 0, Cc if (mat and mat.get("vcol")) else None)
+                for ch in tr.m_Children:
+                    ct = deref(ch)
+                    cg = deref(ct.m_GameObject) if ct is not None else None
+                    if cg is not None: walk(cg, W)
+            skip_r = set()
+            walk(parse(gor), None)
+            if not prims: continue
+            fn = re.sub(r"[^A-Za-z0-9_.-]+", "_", name) + ".glb"
+            if write_glb(os.path.join(out_dir, fn), prims): index[name] = fn
+        except Exception as e:
+            failed += 1
+            if failed <= 10: log("  ", name, "failed:", repr(e)[:160])
+        mesh_cache.clear()
+        if i % 100 == 0: log(f"  placeable things {i}/{len(found)}, {len(index)} written, {time.time() - t0:.0f} s")
+    json.dump(index, open(os.path.join(out_dir, "index.json"), "w"), separators=(",", ":"))
+    log(f"placeable things: {len(index)} models written, {failed} skipped ({time.time() - t0:.0f} s)")
+
 def main():
     import UnityPy
     os.makedirs(os.path.join(CACHE, "world"), exist_ok=True); os.makedirs(os.path.join(CACHE, "tex"), exist_ok=True)
@@ -530,6 +627,8 @@ def main():
         log("Pass the game folder (the one with \"A Township Tale_Data\" in it), e.g.  py build_cache.py \"C:\\Games\\A Township Tale\"")
         save_log(); sys.exit(1)
     t0 = time.time()
+    if "--prefabs-only" in FLAGS:
+        export_prefabs(UnityPy); save_log(); return
     try: open(os.path.join(CACHE, "terrain_material.txt"), "w").close()
     except Exception: pass
     export_terrain(UnityPy)
@@ -572,8 +671,13 @@ def main():
         e["levels"][lvl] = {"file": fn, "tris": sum(len(p.idx) // 3 for p in prims.values()), "bytes": size}
     index["tiles"] = sorted(bykey.values(), key=lambda e: (e["z"], e["x"]))
     json.dump(index, open(os.path.join(CACHE, "world", "index.json"), "w"), separators=(",", ":"))
+    log(f"World done in {time.time() - t0:.0f} s: {len(index['tiles'])} tiles, {stats}")
+    del env
+    if "--no-prefabs" not in FLAGS:
+        try: export_prefabs(UnityPy)
+        except Exception: log("placeable things failed:", traceback.format_exc())
     open(os.path.join(CACHE, "materials.txt"), "w", encoding="utf-8").write("\n".join(sorted(mat_lines)))
-    log(f"Done in {time.time() - t0:.0f} s: {len(index['tiles'])} tiles, {stats}")
+    log(f"Done in {time.time() - t0:.0f} s")
     save_log()
 
 def cab_names_for(env, files):
