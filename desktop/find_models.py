@@ -191,3 +191,5 @@ def main():
 if __name__ == "__main__":
     try: main()
     except Exception: bc.log(traceback.format_exc())
+    os.makedirs(bc.CACHE, exist_ok=True)
+    open(os.path.join(bc.CACHE, "find_log.txt"), "w", encoding="utf-8").write("\n".join(bc.lines))
