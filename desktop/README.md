@@ -35,6 +35,7 @@ Delete the `cache` folder (or run `py build_cache.py` again).
 - `py build_cache.py --no-textures`: much quicker and lighter; scenery gets flat colours.
 - `py serve.py --port 9000 --no-browser`
 - `./worldforge.sh --find "player|avatar"` (or `py find_models.py --find=player`): searches all the game's files, not only the Resources prefabs, for models whose name matches, and exports each one to `cache/found/` with a list in `found.txt`. Skinned meshes are exported in their bind pose; by default only matches with a skinned mesh are kept (`--all` keeps all of them). `./worldforge.sh --bundle <file id>` writes every mesh and texture inside one game file (one that `found.txt` names) to `cache/found/<id>/`, for assets that are only meshes, such as the player's body types.
+- `./worldforge.sh --dump "mould|mold"` (or `py dump_assets.py --find=mould`): dumps everything with a matching name, not only models: prefabs (as GLB, with their components and children as JSON), loose meshes, textures and sprites (PNG), and the settings inside scripts and ScriptableObjects (JSON), following what those settings point at. Script fields are read from the game's own DLLs with TypeTreeGeneratorAPI, which it installs on first use. Results go to `cache/dump/<search>/` and are zipped as `cache/dump_<search>.zip`.
 
 ## What's in the cache
 

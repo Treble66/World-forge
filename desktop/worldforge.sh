@@ -7,7 +7,9 @@ PY=$(command -v python3 || command -v python)
 [ -z "$PY" ] && { echo "Python 3 is needed."; exit 1; }
 #   ./worldforge.sh --find "player|avatar"           search all the game's files for models by name (see find_models.py)
 #   ./worldforge.sh --bundle 3dd7343791f18bee35cd73b053204f0d   every mesh and texture inside one game file
-FIND=""; if [ "$1" = "--find" ]; then FIND="--find=$2"; shift 2; elif [ "$1" = "--bundle" ]; then FIND="--bundle=$2"; shift 2; fi
+#   ./worldforge.sh --dump "mould|mold"             everything with that name: models, textures, sprites and script settings (see dump_assets.py)
+FIND=""; TOOL=find_models.py
+if [ "$1" = "--find" ]; then FIND="--find=$2"; shift 2; elif [ "$1" = "--bundle" ]; then FIND="--bundle=$2"; shift 2; elif [ "$1" = "--dump" ]; then FIND="--find=$2"; TOOL=dump_assets.py; shift 2; fi
 
 # where's the game? (the folder that contains "A Township Tale_Data")
 GAME="$1"
@@ -26,8 +28,8 @@ if [ -n "$FIND" ]; then
   [ -d "$GAME/A Township Tale_Data" ] || { echo "I couldn't find A Township Tale; add the game folder after the search words."; exit 1; }
   [ -x .venv/bin/python ] && PY="$(pwd)/.venv/bin/python"
   "$PY" -c "import UnityPy" 2>/dev/null || { echo "UnityPy isn't set up yet: run ./worldforge.sh once first."; exit 1; }
-  "$PY" find_models.py "$FIND" "$GAME"
-  echo; echo "Results are in cache/found"; exit 0
+  "$PY" "$TOOL" "$FIND" "$GAME"
+  if [ "$TOOL" = dump_assets.py ]; then echo; echo "Results are in cache/dump, zipped as:"; ls -1 cache/dump_*.zip 2>/dev/null; else echo; echo "Results are in cache/found"; fi; exit 0
 fi
 
 if [ ! -f cache/terrain.bin ]; then
