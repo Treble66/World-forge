@@ -206,6 +206,7 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
         <button id="copyBtn">Copy map file</button>
         <button id="loadBtn">Open a map file…</button>
         <button id="dungeonBtn">Dungeons…</button>
+        <button id="buildingsBtn">Buildings…</button>
         <input type="file" id="fileIn" accept=".json,application/json" hidden>
       </div>
     </div>
@@ -1487,6 +1488,7 @@ $('dungeonBtn').onclick = async () => {
   $('saveBtn').click(); await new Promise(r => setTimeout(r, 400));
   location.href = 'dungeon.html?map=' + encodeURIComponent(fileName());
 };
+$('buildingsBtn').onclick = async () => { $('saveBtn').click(); await new Promise(r => setTimeout(r, 400)); location.href = 'buildings.html'; };
 $('fileIn').onchange = async () => {
   const f = $('fileIn').files[0]; if (!f) return;
   try { loadMap(JSON.parse(await f.text())); setStatus('Opened ' + f.name + '.', 'ok'); } catch (e) { setStatus('That file didn’t open: ' + e.message, 'err'); }

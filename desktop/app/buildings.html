@@ -1,0 +1,598 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>WorldForge Buildings</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bitter:wght@500;600&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: the same surveyor's table as the map editor - tools left, the floor plan and the 3D view in the middle, the selected room or thing right. */
+:root {
+  --bg: #e7eae4; --panel: #f5f6f2; --ink: #1f2420; --muted: #5f675f; --line: #cfd5cc;
+  --accent: #2f6f5e; --accent-ink: #ffffff; --mark: #b5532f; --item: #3b6ea5;
+  --stage: #1c2124; --stage-ink: #d9ddd6; --plan: #20262a; --plan-grid: #2d353a; --plan-floor: #8e989e; --plan-wall: #e9ece6;
+  --danger: #a33b2b; --ok: #2f7a45;
+  --display: "Bitter", Georgia, serif; --body: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif; --mono: "JetBrains Mono", ui-monospace, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #171a18; --panel: #202421; --ink: #e3e7e1; --muted: #9aa39a; --line: #343a35; --accent: #5fb39a; --accent-ink: #10201b;
+  --mark: #e07b55; --item: #78a6dc; --stage: #0f1213; --stage-ink: #cfd4cc; --danger: #e07a68; --ok: #79b884; color-scheme: dark; } }
+:root[data-theme="dark"] {
+  --bg: #171a18; --panel: #202421; --ink: #e3e7e1; --muted: #9aa39a; --line: #343a35; --accent: #5fb39a; --accent-ink: #10201b;
+  --mark: #e07b55; --item: #78a6dc; --stage: #0f1213; --stage-ink: #cfd4cc; --danger: #e07a68; --ok: #79b884; color-scheme: dark; }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { height: 100%; }
+body { background: var(--bg); color: var(--ink); font-family: var(--body); font-size: 14px; margin: 0; }
+.app { display: grid; gap: 12px; min-height: 100%;
+  grid-template-columns: minmax(250px, 290px) minmax(0, 1fr) minmax(260px, 310px);
+  grid-template-rows: auto minmax(560px, 1fr) auto;
+  grid-template-areas: "head head head" "tools stage side" "out out out";
+  padding-block: 12px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+header { grid-area: head; display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; }
+header h1 { font-family: var(--display); font-weight: 600; font-size: 24px; margin: 0; }
+header p { margin: 0; color: var(--muted); max-width: 80ch; }
+header a { color: var(--accent); }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px; min-width: 0; display: flex; flex-direction: column; gap: 10px; }
+.panel h2 { font-family: var(--display); font-weight: 600; font-size: 16px; margin: 0; }
+.label { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); }
+#tools { grid-area: tools; overflow: auto; } #side { grid-area: side; overflow: auto; } #out { grid-area: out; }
+#stage { grid-area: stage; display: grid; grid-template-rows: minmax(0, 1.15fr) minmax(0, 1fr); gap: 12px; min-height: 0; }
+.view { position: relative; border-radius: 10px; overflow: hidden; background: var(--stage); min-height: 260px; }
+.view canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+#plan { background: var(--plan); }
+.viewbar { position: absolute; left: 10px; right: 10px; top: 10px; display: flex; gap: 6px; flex-wrap: wrap; pointer-events: none; }
+.viewbar > * { pointer-events: auto; }
+.hud { position: absolute; left: 10px; bottom: 8px; right: 10px; display: flex; justify-content: space-between; gap: 10px; color: var(--stage-ink); font-size: 12px; pointer-events: none; flex-wrap: wrap; }
+.hud .mono { opacity: .9; }
+.chip { background: color-mix(in srgb, var(--stage) 70%, #ffffff 12%); color: var(--stage-ink); border: 1px solid color-mix(in srgb, var(--stage-ink) 25%, transparent); border-radius: 999px; padding: 4px 11px; font-size: 12px; cursor: pointer; }
+.chip[aria-pressed="true"] { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 35%, var(--stage)); }
+button, select, input[type=search], input[type=text], input[type=number] { font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 7px; padding: 6px 9px; }
+button { cursor: pointer; }
+button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; }
+button.danger { color: var(--danger); background: transparent; }
+button.small { padding: 3px 9px; font-size: 12px; }
+button:disabled { opacity: .5; cursor: default; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.toolgrid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.tool { display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 7px 4px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); cursor: pointer; font-size: 12px; }
+.tool svg { width: 20px; height: 20px; stroke: currentColor; fill: none; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.tool[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.field { display: flex; flex-direction: column; gap: 5px; }
+.field input, .field select { width: 100%; min-width: 0; }
+.two { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
+.note { color: var(--muted); font-size: 12px; line-height: 1.45; }
+.status { font-size: 12px; color: var(--muted); min-height: 1.2em; }
+.status.err { color: var(--danger); } .status.ok { color: var(--ok); }
+.inline { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.rowlist { display: flex; flex-direction: column; gap: 2px; max-height: 300px; overflow: auto; }
+.row { display: flex; align-items: center; gap: 8px; padding: 5px 6px; border-radius: 6px; cursor: pointer; min-width: 0; }
+.row:hover { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.row.sel { background: color-mix(in srgb, var(--accent) 22%, transparent); }
+.row .nm { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1; }
+.row small { color: var(--muted); font-family: var(--mono); font-size: 11px; }
+.sw { width: 12px; height: 12px; border-radius: 50%; flex: none; border: 1px solid #0003; }
+.chips { display: flex; gap: 4px; flex-wrap: wrap; }
+.chips button { padding: 3px 9px; font-size: 12px; border-radius: 999px; }
+.chips button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.floors { display: flex; gap: 4px; flex-wrap: wrap; }
+.floors button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.mono { font-family: var(--mono); font-size: 12px; font-variant-numeric: tabular-nums; }
+.stats { display: flex; gap: 16px; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
+.stats b { color: var(--ink); font-variant-numeric: tabular-nums; font-weight: 600; }
+.outgrid { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: start; }
+.groupname { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); padding: 8px 6px 2px; }
+@media (max-width: 1020px) {
+  .app { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 900px auto auto auto; grid-template-areas: "head" "stage" "tools" "side" "out"; }
+  .outgrid { grid-template-columns: minmax(0, 1fr); }
+}
+#stage { grid-template-rows: minmax(0, 1fr); }
+.view { min-height: 560px; }
+.parts { display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 6px; max-height: 430px; overflow: auto; padding: 2px; }
+.part { display: flex; flex-direction: column; gap: 2px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); padding: 4px; cursor: pointer; font-size: 11px; text-align: left; min-width: 0; }
+.part img, .part .ph { width: 100%; aspect-ratio: 1; border-radius: 5px; background: var(--stage); display: block; object-fit: cover; }
+.part span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.part small { color: var(--muted); font-family: var(--mono); font-size: 10px; }
+.part[aria-pressed="true"] { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); }
+.tabs { display: flex; gap: 4px; }
+.tabs button { flex: 1; }
+.tabs button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.keys { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 3px 10px; font-size: 12px; color: var(--muted); }
+.keys kbd { font-family: var(--mono); font-size: 11px; background: var(--bg); border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; color: var(--ink); }
+.xyz { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.xyz input { width: 100%; min-width: 0; }
+.hud span { background: color-mix(in srgb, var(--stage) 72%, transparent); padding: 2px 8px; border-radius: 6px; }
+.hud span:empty { display: none; }
+.selbox { position: absolute; border: 1px dashed var(--accent); background: color-mix(in srgb, var(--accent) 15%, transparent); pointer-events: none; }
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <h1>WorldForge Buildings</h1>
+    <p>Take the game's buildings apart and build new ones from their pieces. <a href="index.html">Back to the map editor</a> · <a href="dungeon.html">Dungeons</a></p>
+  </header>
+
+  <section class="panel" id="tools" aria-label="Pieces">
+    <div class="tabs" role="group" aria-label="Show">
+      <button id="tabSrc" aria-pressed="true">Game buildings</button>
+      <button id="tabLib" aria-pressed="false">My pieces</button>
+    </div>
+    <div id="srcPane" class="field">
+      <input type="search" id="srcSearch" placeholder="Search buildings">
+      <div class="chips" id="srcChips" role="group" aria-label="Kind">
+        <button data-k="build" aria-pressed="true">Buildings</button>
+        <button data-k="all" aria-pressed="false">Everything</button>
+      </div>
+      <div class="rowlist" id="srcList" style="max-height:520px"></div>
+      <div class="note">Pick a building to take it apart. Its pieces light up as you point at them.</div>
+    </div>
+    <div id="libPane" class="field" hidden>
+      <input type="search" id="libSearch" placeholder="Search pieces">
+      <div class="chips" id="libChips" role="group" aria-label="Material"></div>
+      <div class="parts" id="libGrid"></div>
+      <div class="note" id="libNote"></div>
+    </div>
+  </section>
+
+  <section id="stage" aria-label="3D view">
+    <div class="view" id="v3Wrap">
+      <canvas id="v3"></canvas>
+      <div class="selbox" id="selBox" hidden></div>
+      <div class="viewbar">
+        <button class="chip" id="modeApart" aria-pressed="false">Take apart</button>
+        <button class="chip" id="modeBuild" aria-pressed="true">Build</button>
+        <span style="width:8px"></span>
+        <label class="chip">Grid <select id="gridSel" style="padding:0 2px;border:0;background:transparent;color:inherit"><option value="0">off</option><option value="0.05">5 cm</option><option value="0.1">10 cm</option><option value="0.25" selected>25 cm</option><option value="0.5">50 cm</option><option value="1">1 m</option></select></label>
+        <label class="chip">Turn <select id="rotSel" style="padding:0 2px;border:0;background:transparent;color:inherit"><option value="5">5°</option><option value="15">15°</option><option value="45">45°</option><option value="90" selected>90°</option></select></label>
+        <button class="chip" id="snapBtn" aria-pressed="true">Snap to pieces</button>
+        <button class="chip" id="moveBtn" aria-pressed="true">Move</button>
+        <button class="chip" id="turnBtn" aria-pressed="false">Turn</button>
+        <button class="chip" id="fitBtn">Fit</button>
+      </div>
+      <div class="hud"><span class="mono" id="hudL">—</span><span id="hudR"></span></div>
+    </div>
+  </section>
+
+  <section class="panel" id="side" aria-label="Design">
+    <h2>Building</h2>
+    <div class="field"><label class="label" for="nameIn">Name</label><input type="text" id="nameIn" value="New building"></div>
+    <div class="inline"><button class="primary" id="saveBtn">Save</button><select id="openSel"><option value="">Open…</option></select><button id="newBtn">New</button></div>
+    <div class="status" id="status"></div>
+    <div class="inline"><button id="undoBtn" disabled>Undo</button><button id="redoBtn" disabled>Redo</button></div>
+    <div id="apartPanel" hidden>
+      <h2>Taking apart</h2>
+      <div class="note" id="apartInfo"></div>
+      <div class="inline">
+        <button id="takeSel" class="primary" disabled>Keep selected as one piece</button>
+        <button id="takeEach" disabled>Keep each</button>
+      </div>
+      <div class="inline">
+        <button id="selSame" disabled>Select same shape</button>
+        <button id="selClear" disabled>Clear</button>
+        <button id="takeWhole">Keep whole building</button>
+      </div>
+      <div class="inline"><button id="hideSmall" aria-pressed="true">Hide tiny bits</button></div>
+    </div>
+    <div id="buildPanel">
+      <h2>Selected</h2>
+      <div class="note" id="selInfo">Nothing selected. Pick a piece in My pieces and click in the view to place it.</div>
+      <div id="selEdit" hidden>
+        <div class="label">Position (m)</div>
+        <div class="xyz"><input type="number" step="0.05" id="px"><input type="number" step="0.05" id="py"><input type="number" step="0.05" id="pz"></div>
+        <div class="label">Turn (degrees)</div>
+        <div class="xyz"><input type="number" step="5" id="rx"><input type="number" step="5" id="ry"><input type="number" step="5" id="rz"></div>
+        <div class="label">Size</div>
+        <div class="xyz"><input type="number" step="0.05" id="sx"><input type="number" step="0.05" id="sy"><input type="number" step="0.05" id="sz"></div>
+        <div class="inline"><button id="dupBtn">Copy</button><button id="mirBtn">Mirror</button><button id="delBtn" class="danger">Delete</button></div>
+      </div>
+    </div>
+    <div class="label">Keys</div>
+    <div class="keys">
+      <kbd>Click</kbd><span>place / select (Shift adds)</span>
+      <kbd>Shift-drag</kbd><span>select an area</span>
+      <kbd>R</kbd><span>turn (Shift+R back)</span>
+      <kbd>Arrows</kbd><span>nudge by the grid</span>
+      <kbd>PgUp/PgDn</kbd><span>up / down</span>
+      <kbd>Ctrl+D</kbd><span>copy</span>
+      <kbd>Del</kbd><span>delete</span>
+      <kbd>Ctrl+Z / Y</kbd><span>undo / redo</span>
+      <kbd>Esc</kbd><span>stop placing, clear selection</span>
+    </div>
+  </section>
+
+  <section class="panel" id="out" aria-label="Export">
+    <div class="outgrid">
+      <div class="field">
+        <div class="stats" id="stats"></div>
+        <div class="note">Buildings are saved in the <span class="mono">buildings</span> folder next to WorldForge. Each piece remembers which game building it came from and which part of it, so the mods can rebuild it from the game's own meshes and textures. "Export model" saves one .glb of the whole building (with the game's atlas texture coordinates) for other tools.</div>
+      </div>
+      <div class="inline"><button id="exportBtn">Export model (.glb)</button></div>
+    </div>
+  </section>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/TransformControls.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/exporters/GLTFExporter.js"></script>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const V = (x, y, z) => new THREE.Vector3(x, y, z);
+const status = (t, kind) => { const s = $('status'); s.textContent = t || ''; s.className = 'status' + (kind ? ' ' + kind : ''); };
+const NATURE = /rock|stone_\d|boulder|cliff|tree|fern|grass|bush|flower|lotus|terrain|mushroom|vine|leaf|pebble|foliage|undergrowth|water|crystal/i;
+const BUILDISH = /building|landmark|modified|wall|fence|bridge|house|hall|well|tower|hut|stair|roof|door|platform|deck|ruin|sign/i;
+
+// ------------------------------------------------------------ the game's materials (same patch as the map editor)
+function patchMaterial(m) {
+  const atlas = !!m.userData.atlas, ramp = m.userData.ramp;
+  if (!atlas && !ramp) return;
+  m.onBeforeCompile = shader => {
+    if (ramp) Object.assign(shader.uniforms, { rampA: { value: new THREE.Vector3(...ramp.a) }, rampB: { value: new THREE.Vector3(...ramp.b) }, rampC: { value: new THREE.Vector3(...ramp.c) }, rampP: { value: Math.min(0.999, Math.max(0.001, ramp.p ?? 0.5)) } });
+    if (atlas) shader.vertexShader = shader.vertexShader.replace('#include <uv_pars_vertex>', '#include <uv_pars_vertex>\nattribute vec4 _rect;\nvarying vec4 vRect;').replace('#include <uv_vertex>', '#include <uv_vertex>\nvRect = _rect;');
+    shader.fragmentShader = shader.fragmentShader.replace('#include <uv_pars_fragment>', '#include <uv_pars_fragment>\n' + (atlas ? 'varying vec4 vRect;\n' : '') + (ramp ? 'uniform vec3 rampA; uniform vec3 rampB; uniform vec3 rampC; uniform float rampP;\n' : ''))
+      .replace('#include <map_fragment>', `#ifdef USE_MAP
+        vec2 su = vUv;
+        ${atlas ? 'vec2 uu = vec2(vUv.x, 1.0 - vUv.y); vec2 au = vRect.xy + fract(uu) * vRect.zw; su = vec2(au.x, 1.0 - au.y);' : ''}
+        vec4 texelColor = texture2D(map, su);
+        ${ramp ? `float t = ${ramp.ch === 1 ? 'texelColor.g' : 'texelColor.r'};
+        vec3 rc = ${ramp.mode === 3 ? 't < rampP ? mix(rampA, rampB, t / rampP) : mix(rampB, rampC, (t - rampP) / (1.0 - rampP))' : 'mix(rampA, rampB, t)'};
+        diffuseColor.rgb *= rc; diffuseColor.a *= texelColor.a;` : 'texelColor = mapTexelToLinear(texelColor); diffuseColor *= texelColor;'}
+      #endif`);
+  };
+  m.customProgramCacheKey = () => 'wf-' + (atlas ? 'a' : '') + (ramp ? 'r' + ramp.mode + ramp.ch : '');
+  m.needsUpdate = true;
+}
+const glowOf = new Map(); // material -> highlighted copy
+function glowMat(m, col) { const k = m.uuid + col; if (glowOf.has(k)) return glowOf.get(k); const g = m.clone(); g.userData = JSON.parse(JSON.stringify(m.userData || {})); g.emissive = new THREE.Color(col); g.emissiveIntensity = 0.55; patchMaterial(g); glowOf.set(k, g); return g; }
+
+// ------------------------------------------------------------ cutting a game building into its pieces
+// Static-batched buildings keep every original object as its own island of triangles, so joining triangles that share a
+// vertex position gives back the pieces the level designers placed (a stone block, a plank, a roof sheet, a post...).
+const SOURCES = {};   // file -> { file, name, pieces: [{ geo, mats, sig, box, tris, mat }], loading }
+const loader = new THREE.GLTFLoader();
+function loadSource(file) {
+  if (SOURCES[file]) return SOURCES[file].ready;
+  const src = SOURCES[file] = { file };
+  src.ready = new Promise((res, rej) => loader.load('/cache/scenery/types/' + encodeURIComponent(file), g => {
+    g.scene.updateMatrixWorld(true);
+    const meshes = []; g.scene.traverse(o => { if (o.isMesh) meshes.push(o); });
+    const mats = []; const tris = []; const verts = []; // verts: {p, n, uv, rect, col}
+    for (const m of meshes) {
+      for (const mm of (Array.isArray(m.material) ? m.material : [m.material])) { if (!mm.userData.patched) { patchMaterial(mm); mm.userData.patched = true; } if (mm.map) mm.map.anisotropy = 4; }
+      const mi = mats.length; mats.push(Array.isArray(m.material) ? m.material[0] : m.material);
+      const G = m.geometry, P = G.attributes.position, N = G.attributes.normal, U = G.attributes.uv, RC = G.attributes._rect, C = G.attributes.color, I = G.index, base = verts.length;
+      const M = m.matrixWorld, NM = new THREE.Matrix3().getNormalMatrix(M);
+      for (let i = 0; i < P.count; i++) verts.push({ p: V(P.getX(i), P.getY(i), P.getZ(i)).applyMatrix4(M), n: N ? V(N.getX(i), N.getY(i), N.getZ(i)).applyMatrix3(NM).normalize() : V(0, 1, 0),
+        uv: U ? [U.getX(i), U.getY(i)] : [0, 0], rect: RC ? [RC.getX(i), RC.getY(i), RC.getZ(i), RC.getW(i)] : null, col: C ? [C.getX(i), C.getY(i), C.getZ(i)] : null });
+      const n = I ? I.count : P.count; for (let t = 0; t < n; t += 3) tris.push({ v: [0, 1, 2].map(k => base + (I ? I.getX(t + k) : t + k)), mi });
+    }
+    const par = new Int32Array(verts.length).map((_, i) => i); const F = a => { while (par[a] !== a) { par[a] = par[par[a]]; a = par[a]; } return a; }; const J = (a, b) => { a = F(a); b = F(b); if (a !== b) par[a] = b; };
+    for (const t of tris) { J(t.v[0], t.v[1]); J(t.v[1], t.v[2]); }
+    const seen = new Map(); verts.forEach((v, i) => { const k = Math.round(v.p.x * 1000) + ',' + Math.round(v.p.y * 1000) + ',' + Math.round(v.p.z * 1000); if (seen.has(k)) J(i, seen.get(k)); else seen.set(k, i); });
+    const groups = new Map(); for (const t of tris) { const r = F(t.v[0]); if (!groups.has(r)) groups.set(r, []); groups.get(r).push(t); }
+    // pieces in a fixed order (by first triangle), so a piece number always means the same piece of this building
+    src.pieces = [...groups.values()].map(ts => makePiece(ts, verts, mats));
+    src.mats = mats; src.name = file; res(src);
+  }, undefined, e => rej(e)));
+  return src.ready;
+}
+function tileName(rect) {
+  if (!rect) return 'Other';
+  // the buildings atlas (1024 px, y measured from the top): which kind of surface each tile is
+  const cx = (rect[0] + rect[2] / 2) * 1024, cy = (1 - rect[1] - rect[3] / 2) * 1024;
+  const T = [[0, 768, 256, 256, 'Sandstone'], [768, 768, 256, 256, 'Sandstone'], [0, 512, 256, 256, 'Dark wood'], [256, 768, 256, 256, 'Planks'], [512, 768, 256, 256, 'Planks'],
+    [768, 256, 128, 128, 'Roof'], [512, 256, 128, 128, 'Planks'], [640, 256, 128, 128, 'Planks'], [896, 256, 128, 256, 'Logs'], [512, 384, 128, 128, 'Trim'], [640, 384, 256, 128, 'Grey stone'],
+    [256, 512, 256, 256, 'Blue stone'], [512, 512, 256, 256, 'Light stone'], [768, 512, 256, 256, 'Blue stone'], [0, 128, 128, 128, 'Dark wood'], [128, 128, 128, 128, 'Blue wood'], [256, 128, 768, 128, 'Rubble'], [0, 256, 512, 256, 'Rock']];
+  for (const [x, y, w, h, n] of T) if (cx >= x && cx < x + w && cy >= y && cy < y + h) return n;
+  return 'Other'; }
+function makePiece(ts, verts, mats) {
+  ts.sort((a, b) => a.mi - b.mi);
+  const pos = [], nor = [], uv = [], rect = [], col = []; const hasRect = ts.some(t => verts[t.v[0]].rect), hasCol = ts.some(t => verts[t.v[0]].col);
+  const geo = new THREE.BufferGeometry(); let start = 0, cur = -1; const used = [];
+  ts.forEach((t, i) => { if (t.mi !== cur) { if (cur >= 0) geo.addGroup(start * 3, (i - start) * 3, used.length - 1); cur = t.mi; start = i; used.push(t.mi); }
+    for (const vi of t.v) { const v = verts[vi]; pos.push(v.p.x, v.p.y, v.p.z); nor.push(v.n.x, v.n.y, v.n.z); uv.push(v.uv[0], v.uv[1]); if (hasRect) rect.push(...(v.rect || [0, 0, 1, 1])); if (hasCol) col.push(...(v.col || [1, 1, 1])); } });
+  geo.addGroup(start * 3, (ts.length - start) * 3, used.length - 1);
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3)); geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  if (hasRect) geo.setAttribute('_rect', new THREE.Float32BufferAttribute(rect, 4)); if (hasCol) geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  geo.computeBoundingBox(); const box = geo.boundingBox.clone(), s = box.getSize(V(0, 0, 0));
+  // what it looks like: the atlas tile most of its triangles use
+  const tally = {}; for (const t of ts) { const n = tileName(verts[t.v[0]].rect); tally[n] = (tally[n] || 0) + 1; }
+  const mat = Object.entries(tally).sort((a, b) => b[1] - a[1])[0][0];
+  const sig = ts.length + ':' + [s.x, s.y, s.z].map(v => Math.round(v * 50)).sort((a, b) => a - b).join('x') + ':' + mat;
+  return { geo, mats: used.map(i => mats[i]), sig, box, tris: ts.length, mat, size: s };
+}
+
+// ------------------------------------------------------------ view
+const canvas = $('v3'), wrap = $('v3Wrap');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: true }); renderer.outputEncoding = THREE.sRGBEncoding; renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+const scene = new THREE.Scene(); scene.background = new THREE.Color(0x9cc3e2);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x6f6a5a, 0.85));
+const sun = new THREE.DirectionalLight(0xfff2de, 0.9); sun.position.set(30, 50, 20); sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048); Object.assign(sun.shadow.camera, { left: -40, right: 40, top: 40, bottom: -40, near: 1, far: 150 }); sun.shadow.bias = -0.0005; scene.add(sun, sun.target);
+const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 2000); camera.position.set(14, 11, 16);
+const controls = new THREE.OrbitControls(camera, canvas); controls.enableDamping = true; controls.target.set(0, 2, 0);
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(400, 400), new THREE.MeshStandardMaterial({ color: 0x55683f, roughness: 1 })); ground.rotation.x = -Math.PI / 2; ground.position.y = -0.01; ground.receiveShadow = true; scene.add(ground);
+let grid = null; function makeGrid() { if (grid) scene.remove(grid); const g = +$('gridSel').value || 0.25; const step = g < 0.25 ? 1 : g; grid = new THREE.GridHelper(80, Math.round(80 / step), 0x3d4a3a, 0x5d6d55); grid.material.transparent = true; grid.material.opacity = 0.45; grid.position.y = 0.002; scene.add(grid); }
+makeGrid();
+const tc = new THREE.TransformControls(camera, canvas); tc.setSpace('world'); scene.add(tc);
+tc.addEventListener('dragging-changed', e => { controls.enabled = !e.value; if (!e.value) { applyPivot(); commit(); } else dragStart(); });
+function resize() { const r = wrap.getBoundingClientRect(); renderer.setSize(r.width, r.height, false); camera.aspect = r.width / r.height; camera.updateProjectionMatrix(); }
+new ResizeObserver(resize).observe(wrap); resize();
+(function loop() { controls.update(); renderer.render(scene, camera); requestAnimationFrame(loop); })();
+
+// ------------------------------------------------------------ state
+let mode = 'build';
+const LIB = { parts: [] };            // { id, name, mat, src: file, pieces: [index...], tris, size }
+let design = { name: 'New building', items: [] }; // items: { id, part, p, r(deg), s }
+const buildRoot = new THREE.Group(); scene.add(buildRoot);
+const apartRoot = new THREE.Group(); scene.add(apartRoot);
+const partGeo = {};                   // part id -> Promise<{ geo, mats }>, in the part's own frame (centred, sitting on y=0)
+let nextId = 1; const uid = () => 'p' + Date.now().toString(36) + (nextId++);
+
+function partShape(part) {
+  if (partGeo[part.id]) return partGeo[part.id];
+  return partGeo[part.id] = loadSource(part.src).then(src => {
+    const ps = part.pieces.map(i => src.pieces[i]).filter(Boolean); if (!ps.length) throw new Error('pieces missing');
+    const box = new THREE.Box3(); ps.forEach(p => box.union(p.box)); const c = box.getCenter(V(0, 0, 0)); const off = V(-c.x, -box.min.y, -c.z);
+    const meshes = ps.map(p => { const g = p.geo.clone(); g.translate(off.x, off.y, off.z); g.computeBoundingBox(); return { geo: g, mats: p.mats }; });
+    return { meshes, size: box.getSize(V(0, 0, 0)) }; });
+}
+function makeObject(shape) { const g = new THREE.Group(); for (const m of shape.meshes) { const mesh = new THREE.Mesh(m.geo, m.mats.length > 1 ? m.mats : m.mats[0]); mesh.castShadow = mesh.receiveShadow = true; g.add(mesh); } return g; }
+
+// ------------------------------------------------------------ source list (the game's buildings in your cache)
+let SC = null;
+async function loadIndex() {
+  try { SC = await fetch('/cache/scenery/index.json').then(r => { if (!r.ok) throw 0; return r.json(); }); } catch { SC = null; }
+  if (!SC) { $('srcList').innerHTML = '<div class="note">No scenery in the cache yet. Run WorldForge once so it reads your game files.</div>'; return; }
+  renderSrc();
+}
+const TOWN = [-800, 32]; let INST = null;
+function srcWhere(t) { // the game names batched buildings after their material, so say where the building stands instead
+  if (!INST) { INST = {}; for (const it of SC.instances || []) if (!INST[it.type]) INST[it.type] = it; }
+  const k = Object.keys(SC.types).find(k => SC.types[k] === t), it = INST[k]; if (!it) return '';
+  const dx = it.pos[0] - TOWN[0], dz = it.pos[2] - TOWN[1], d = Math.hypot(dx, dz); if (d < 250) return 'in town';
+  const dir = ['E', 'NE', 'N', 'NW', 'W', 'SW', 'S', 'SE'][Math.round(Math.atan2(dz, dx) / (Math.PI / 4) + 8) % 8];
+  return `${d >= 1000 ? (d / 1000).toFixed(1) + ' km' : Math.round(d / 10) * 10 + ' m'} ${dir} of town`; }
+function srcName(t) { const n = t.name.replace(/^Joined Mesh for /, '').replace(/_m_\d+ LOD-?\d/, '').replace(/ LOD-?\d$/, '').replace(/_/g, ' ').trim();
+  const generic = /^Buildings Atlas|^Modified$|^Chunk /i.test(n); const w = srcWhere(t); return (generic ? 'Building' : n) + (w ? ' · ' + w : ''); }
+function renderSrc() {
+  if (!SC) return; const q = $('srcSearch').value.toLowerCase(), all = $('srcChips').querySelector('[aria-pressed="true"]').dataset.k === 'all';
+  const list = Object.entries(SC.types).filter(([k, t]) => { const sz = Math.max(...(t.size || [0])); if (sz < 0.5) return false; if (!all && (NATURE.test(t.name) || !BUILDISH.test(t.name) || sz < 2.5 || t.tris < 60)) return false; return !q || (t.name + ' ' + t.file).toLowerCase().includes(q); })
+    .sort((a, b) => b[1].tris - a[1].tris).slice(0, 400);
+  $('srcList').innerHTML = ''; for (const [k, t] of list) { const r = document.createElement('div'); r.className = 'row' + (apartFile === t.file ? ' sel' : ''); r.innerHTML = `<span class="nm"></span><small></small>`;
+    r.querySelector('.nm').textContent = srcName(t); r.querySelector('small').textContent = (t.size || []).map(v => Math.round(v)).join('×') + ' m';
+    r.title = t.file; r.onclick = () => openApart(t.file); $('srcList').append(r); }
+  if (!list.length) $('srcList').innerHTML = '<div class="note">Nothing matches.</div>';
+}
+$('srcSearch').oninput = renderSrc;
+for (const b of $('srcChips').querySelectorAll('button')) b.onclick = () => { for (const o of $('srcChips').querySelectorAll('button')) o.setAttribute('aria-pressed', String(o === b)); renderSrc(); };
+const tab = which => { $('tabSrc').setAttribute('aria-pressed', String(which === 'src')); $('tabLib').setAttribute('aria-pressed', String(which === 'lib')); $('srcPane').hidden = which !== 'src'; $('libPane').hidden = which !== 'lib'; };
+$('tabSrc').onclick = () => tab('src'); $('tabLib').onclick = () => tab('lib');
+
+// ------------------------------------------------------------ take apart
+let apartFile = null, apartSrc = null, apartMeshes = [], apartSel = new Set(), hover = -1;
+async function openApart(file) {
+  setMode('apart'); apartFile = file; renderSrc(); status('Taking apart…'); apartRoot.clear(); apartMeshes = []; apartSel.clear(); hover = -1;
+  try { apartSrc = await loadSource(file); } catch (e) { status('Couldn\'t load that building: ' + e.message, 'err'); return; }
+  if (apartFile !== file) return;
+  apartSrc.pieces.forEach((p, i) => { const m = new THREE.Mesh(p.geo, p.mats.length > 1 ? p.mats : p.mats[0]); m.castShadow = m.receiveShadow = true; m.userData.i = i; apartMeshes.push(m); apartRoot.add(m); });
+  applyTiny(); const box = new THREE.Box3().setFromObject(apartRoot); frame(box); updateApart(); status('');
+}
+function applyTiny() { const hide = $('hideSmall').getAttribute('aria-pressed') === 'true'; for (const m of apartMeshes) { const p = apartSrc.pieces[m.userData.i]; m.visible = !hide || Math.max(p.size.x, p.size.y, p.size.z) > 0.12; } }
+$('hideSmall').onclick = () => { const b = $('hideSmall'); b.setAttribute('aria-pressed', String(b.getAttribute('aria-pressed') !== 'true')); if (apartSrc) applyTiny(); };
+function paintApart() { for (const m of apartMeshes) { const p = apartSrc.pieces[m.userData.i], sel = apartSel.has(m.userData.i), hv = hover === m.userData.i; const base = p.mats.length > 1 ? p.mats : p.mats[0];
+    m.material = sel ? (Array.isArray(base) ? base.map(x => glowMat(x, 0x2fa0ff)) : glowMat(base, 0x2fa0ff)) : hv ? (Array.isArray(base) ? base.map(x => glowMat(x, 0xffb040)) : glowMat(base, 0xffb040)) : base; } }
+function updateApart() {
+  const n = apartSel.size, uniq = apartSrc ? new Set(apartSrc.pieces.map(p => p.sig)).size : 0;
+  $('apartInfo').textContent = apartSrc ? `${apartSrc.pieces.length} pieces (${uniq} different shapes). Click pieces to select them, Shift-drag to select an area. ${n ? n + ' selected.' : ''}` : '';
+  for (const id of ['takeSel', 'takeEach', 'selSame', 'selClear']) $(id).disabled = !n; paintApart(); }
+$('selClear').onclick = () => { apartSel.clear(); updateApart(); };
+$('selSame').onclick = () => { const sigs = new Set([...apartSel].map(i => apartSrc.pieces[i].sig)); apartSrc.pieces.forEach((p, i) => { if (sigs.has(p.sig)) apartSel.add(i); }); updateApart(); };
+function addPart(name, file, pieces) {
+  const src = SOURCES[file]; const ps = pieces.map(i => src.pieces[i]);
+  // don't keep the same single piece twice
+  if (pieces.length === 1) { const dup = LIB.parts.find(q => q.pieces.length === 1 && q.sig === ps[0].sig); if (dup) return dup; }
+  const box = new THREE.Box3(); ps.forEach(p => box.union(p.box)); const s = box.getSize(V(0, 0, 0));
+  const tally = {}; ps.forEach(p => tally[p.mat] = (tally[p.mat] || 0) + p.tris); const mat = Object.entries(tally).sort((a, b) => b[1] - a[1])[0][0];
+  const part = { id: uid(), name, mat, src: file, pieces: pieces.slice(), tris: ps.reduce((a, p) => a + p.tris, 0), size: [s.x, s.y, s.z].map(v => +v.toFixed(2)), sig: pieces.length === 1 ? ps[0].sig : null };
+  LIB.parts.push(part); return part; }
+const sizeTxt = s => s.map(v => v < 1 ? Math.round(v * 100) + 'cm' : v.toFixed(1)).join('×');
+$('takeSel').onclick = () => { const ids = [...apartSel]; const p = addPart(apartSel.size > 1 ? `${srcName(SC.types[Object.keys(SC.types).find(k => SC.types[k].file === apartFile)] || { name: apartFile })} section` : apartSrc.pieces[ids[0]].mat, apartFile, ids); afterTake(1, p); };
+$('takeEach').onclick = () => { let k = 0, last; const sigs = new Set(); for (const i of apartSel) { const sg = apartSrc.pieces[i].sig; if (sigs.has(sg)) continue; sigs.add(sg); last = addPart(apartSrc.pieces[i].mat, apartFile, [i]); k++; } afterTake(k, last); };
+$('takeWhole').onclick = () => { if (!apartSrc) return; const t = Object.values(SC.types).find(t => t.file === apartFile); const p = addPart(t ? srcName(t) : apartFile, apartFile, apartSrc.pieces.map((_, i) => i)); afterTake(1, p); };
+function afterTake(k, last) { apartSel.clear(); updateApart(); renderLib(); saveLib(); stats(); status(`Kept ${k} piece${k === 1 ? '' : 's'}. They're in My pieces.`, 'ok'); if (last) { picked = last.id; renderLib(); } }
+
+// ------------------------------------------------------------ my pieces (the library)
+let libMat = 'All', picked = null; const thumbs = {};
+const thumbR = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true, alpha: false }); thumbR.setSize(160, 160); thumbR.outputEncoding = THREE.sRGBEncoding;
+const thumbScene = new THREE.Scene(); thumbScene.background = new THREE.Color(0x2a3236); thumbScene.add(new THREE.HemisphereLight(0xffffff, 0x555555, 1.0)); { const d = new THREE.DirectionalLight(0xffffff, 0.7); d.position.set(3, 5, 4); thumbScene.add(d); }
+const thumbCam = new THREE.PerspectiveCamera(30, 1, 0.01, 1000);
+async function thumbOf(part) {
+  if (thumbs[part.id]) return thumbs[part.id];
+  const shape = await partShape(part); const o = makeObject(shape); thumbScene.add(o); const b = new THREE.Box3().setFromObject(o), c = b.getCenter(V(0, 0, 0)), r = b.getSize(V(0, 0, 0)).length() / 2 || 1;
+  thumbCam.position.copy(c).add(V(1, 0.75, 1.25).normalize().multiplyScalar(r / Math.sin(15 * Math.PI / 180))); thumbCam.lookAt(c); thumbR.render(thumbScene, thumbCam); thumbScene.remove(o);
+  return thumbs[part.id] = thumbR.domElement.toDataURL('image/jpeg', 0.85); }
+function renderLib() {
+  const mats = ['All', ...new Set(LIB.parts.map(p => p.mat))];
+  $('libChips').innerHTML = ''; for (const m of mats) { const b = document.createElement('button'); b.textContent = m; b.setAttribute('aria-pressed', String(m === libMat)); b.onclick = () => { libMat = m; renderLib(); }; $('libChips').append(b); }
+  const q = $('libSearch').value.toLowerCase(); const list = LIB.parts.filter(p => (libMat === 'All' || p.mat === libMat) && (!q || p.name.toLowerCase().includes(q)));
+  $('libGrid').innerHTML = '';
+  for (const p of list) { const b = document.createElement('button'); b.className = 'part'; b.setAttribute('aria-pressed', String(picked === p.id)); b.title = `${p.name}\n${sizeTxt(p.size)}\nfrom ${p.src}`;
+    b.innerHTML = '<div class="ph"></div><span></span><small></small>'; b.querySelector('span').textContent = p.name; b.querySelector('small').textContent = sizeTxt(p.size);
+    thumbOf(p).then(u => { const im = new Image(); im.src = u; im.alt = ''; b.querySelector('.ph').replaceWith(im); }).catch(() => {});
+    b.onclick = () => { picked = picked === p.id ? null : p.id; setMode('build'); renderLib(); startPlacing(); };
+    b.oncontextmenu = e => { e.preventDefault(); if (design.items.some(it => it.part === p.id)) { status('That piece is used in this building, so it stays.', 'err'); return; } if (confirm('Remove "' + p.name + '" from My pieces?')) { LIB.parts = LIB.parts.filter(x => x !== p); if (picked === p.id) picked = null; renderLib(); saveLib(); } };
+    $('libGrid').append(b); }
+  $('libNote').textContent = LIB.parts.length ? `${LIB.parts.length} pieces. Click one, then click in the view to place it. Right-click to remove.` : 'No pieces yet. Open a game building and keep the pieces you want.';
+}
+$('libSearch').oninput = renderLib;
+async function saveLib() { try { await fetch('/api/buildings/_library', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ format: 'worldforge-pieces', parts: LIB.parts }) }); } catch {} }
+async function loadLib() { try { const l = await fetch('/api/buildings/_library').then(r => { if (!r.ok) throw 0; return r.json(); }); LIB.parts = l.parts || []; } catch {} renderLib(); stats(); }
+
+// ------------------------------------------------------------ build
+const objs = new Map(); // item id -> Object3D
+let sel = new Set(), ghost = null, ghostPart = null, ghostRot = 0;
+const gridStep = () => +$('gridSel').value || 0;
+const snapV = v => { const g = gridStep(); return g ? Math.round(v / g) * g : v; };
+function setMode(m) {
+  mode = m; $('modeApart').setAttribute('aria-pressed', String(m === 'apart')); $('modeBuild').setAttribute('aria-pressed', String(m === 'build'));
+  apartRoot.visible = m === 'apart'; buildRoot.visible = m === 'build'; $('apartPanel').hidden = m !== 'apart'; $('buildPanel').hidden = m !== 'build';
+  if (m !== 'build') { stopPlacing(); setSel([]); } tab(m === 'apart' ? 'src' : 'lib'); hud(); }
+$('modeApart').onclick = () => { setMode('apart'); if (apartSrc) frame(new THREE.Box3().setFromObject(apartRoot)); };
+$('modeBuild').onclick = () => { setMode('build'); fitDesign(); };
+async function itemObject(it) {
+  const part = LIB.parts.find(p => p.id === it.part) || (design.parts || []).find(p => p.id === it.part); if (!part) return null;
+  const o = makeObject(await partShape(part)); o.userData.item = it.id; return o; }
+function placeObj(o, it) { o.position.set(...it.p); o.rotation.set(...it.r.map(d => d * Math.PI / 180)); o.scale.set(...it.s); }
+async function rebuild() {
+  const want = new Set(design.items.map(i => i.id));
+  for (const [id, o] of objs) if (!want.has(id)) { buildRoot.remove(o); objs.delete(id); }
+  for (const it of design.items) { let o = objs.get(it.id); if (!o) { o = await itemObject(it); if (!o) continue; if (!design.items.includes(it)) continue; objs.set(it.id, o); buildRoot.add(o); } placeObj(o, it); }
+  setSel([...sel].filter(id => objs.has(id))); stats(); }
+function stats() { const n = design.items.length, t = design.items.reduce((a, it) => a + ((LIB.parts.find(p => p.id === it.part) || {}).tris || 0), 0); const b = new THREE.Box3().setFromObject(buildRoot); const s = n ? b.getSize(V(0, 0, 0)) : V(0, 0, 0);
+  $('stats').innerHTML = `<span><b>${n}</b> pieces placed</span><span><b>${t.toLocaleString()}</b> triangles</span><span><b>${s.x.toFixed(1)} × ${s.y.toFixed(1)} × ${s.z.toFixed(1)}</b> m</span><span><b>${LIB.parts.length}</b> pieces kept</span>`; }
+
+// undo / redo: whole-design snapshots
+const undo = [], redo = []; let lastSnap = JSON.stringify(design.items);
+function commit() { const s = JSON.stringify(design.items); if (s === lastSnap) return; undo.push(lastSnap); if (undo.length > 200) undo.shift(); redo.length = 0; lastSnap = s; $('undoBtn').disabled = false; $('redoBtn').disabled = true; dirty = true; stats(); showSel(); }
+function restore(s) { design.items = JSON.parse(s); lastSnap = s; rebuild(); $('undoBtn').disabled = !undo.length; $('redoBtn').disabled = !redo.length; dirty = true; }
+$('undoBtn').onclick = () => { if (!undo.length) return; redo.push(lastSnap); restore(undo.pop()); };
+$('redoBtn').onclick = () => { if (!redo.length) return; undo.push(lastSnap); restore(redo.pop()); };
+let dirty = false;
+
+// selection + the move/turn handle (several pieces move together around a pivot)
+const pivot = new THREE.Object3D(); scene.add(pivot); let pivotStart = null, startMats = null;
+function setSel(ids) { sel = new Set(ids); for (const [id, o] of objs) { const on = sel.has(id); o.traverse(m => { if (!m.isMesh) return; if (!m.userData.base) m.userData.base = m.material; const b = m.userData.base; m.material = on ? (Array.isArray(b) ? b.map(x => glowMat(x, 0x2fa0ff)) : glowMat(b, 0x2fa0ff)) : b; }); }
+  if (sel.size) { const b = new THREE.Box3(); for (const id of sel) b.union(new THREE.Box3().setFromObject(objs.get(id))); pivot.position.copy(b.getCenter(V(0, 0, 0))); pivot.position.y = b.min.y; pivot.rotation.set(0, 0, 0); pivot.scale.set(1, 1, 1); pivot.updateMatrixWorld(); tc.attach(pivot); } else tc.detach();
+  showSel(); hud(); }
+function dragStart() { pivotStart = pivot.matrixWorld.clone(); startMats = new Map([...sel].map(id => [id, objs.get(id).matrixWorld.clone()])); }
+tc.addEventListener('objectChange', () => { if (!startMats) return; pivot.updateMatrixWorld(); const d = new THREE.Matrix4().multiplyMatrices(pivot.matrixWorld, pivotStart.clone().invert());
+  for (const [id, m0] of startMats) { const o = objs.get(id); const m = new THREE.Matrix4().multiplyMatrices(d, m0); m.decompose(o.position, o.quaternion, o.scale); } });
+function applyPivot() { if (!startMats) return; for (const id of startMats.keys()) { const o = objs.get(id), it = design.items.find(i => i.id === id); if (!o || !it) continue;
+    it.p = o.position.toArray().map(v => +v.toFixed(3)); const e = new THREE.Euler().setFromQuaternion(o.quaternion); it.r = [e.x, e.y, e.z].map(v => +(v * 180 / Math.PI).toFixed(2)); it.s = o.scale.toArray().map(v => +v.toFixed(3)); }
+  startMats = null; }
+function setTcMode(m) { tc.setMode(m); $('moveBtn').setAttribute('aria-pressed', String(m === 'translate')); $('turnBtn').setAttribute('aria-pressed', String(m === 'rotate')); }
+$('moveBtn').onclick = () => setTcMode('translate'); $('turnBtn').onclick = () => setTcMode('rotate');
+function snapSettings() { tc.setTranslationSnap(gridStep() || null); tc.setRotationSnap(THREE.MathUtils.degToRad(+$('rotSel').value)); }
+$('gridSel').onchange = () => { makeGrid(); snapSettings(); }; $('rotSel').onchange = snapSettings; snapSettings();
+$('snapBtn').onclick = () => { const b = $('snapBtn'); b.setAttribute('aria-pressed', String(b.getAttribute('aria-pressed') !== 'true')); };
+
+function showSel() {
+  const one = sel.size === 1 ? design.items.find(i => i.id === [...sel][0]) : null;
+  $('selEdit').hidden = !sel.size; for (const k of ['px', 'py', 'pz', 'rx', 'ry', 'rz', 'sx', 'sy', 'sz']) $(k).disabled = !one;
+  if (!sel.size) { $('selInfo').textContent = picked ? 'Click in the view to place the piece. R turns it, Esc stops.' : 'Nothing selected. Pick a piece in My pieces and click in the view to place it.'; return; }
+  if (!one) { $('selInfo').textContent = `${sel.size} pieces selected. Drag the handle to move them together.`; return; }
+  const part = LIB.parts.find(p => p.id === one.part); $('selInfo').textContent = part ? `${part.name} · ${sizeTxt(part.size)}` : 'Piece';
+  [['px', one.p[0]], ['py', one.p[1]], ['pz', one.p[2]], ['rx', one.r[0]], ['ry', one.r[1]], ['rz', one.r[2]], ['sx', one.s[0]], ['sy', one.s[1]], ['sz', one.s[2]]].forEach(([k, v]) => { if (document.activeElement !== $(k)) $(k).value = +(+v).toFixed(3); }); }
+for (const k of ['px', 'py', 'pz', 'rx', 'ry', 'rz', 'sx', 'sy', 'sz']) $(k).onchange = () => { const it = sel.size === 1 && design.items.find(i => i.id === [...sel][0]); if (!it) return; const v = +$(k).value; if (!isFinite(v)) return;
+  const a = { p: 'p', r: 'r', s: 's' }[k[0]], idx = 'xyz'.indexOf(k[1]); it[a][idx] = v; placeObj(objs.get(it.id), it); setSel([...sel]); commit(); };
+
+// placing a piece: a see-through copy follows the cursor, sits on the ground or on top of what's under it
+const ray = new THREE.Raycaster(), mouse = new THREE.Vector2();
+function startPlacing() { stopPlacing(); const part = LIB.parts.find(p => p.id === picked); if (!part) { showSel(); return; } setSel([]);
+  ghostPart = part; partShape(part).then(shape => { if (ghostPart !== part) return; ghost = makeObject(shape); ghost.traverse(m => { if (m.isMesh) { const b = m.material; m.material = (Array.isArray(b) ? b : [b]).map(x => { const g = glowMat(x, 0x44ff88); const t = g.clone(); t.userData = g.userData; patchMaterial(t); t.transparent = true; t.opacity = 0.6; t.depthWrite = false; return t; }); m.castShadow = false; } });
+    ghost.rotation.y = ghostRot; ghost.visible = false; scene.add(ghost); }); showSel(); hud(); }
+function stopPlacing() { if (ghost) scene.remove(ghost); ghost = null; ghostPart = null; }
+function setMouse(e) { const r = canvas.getBoundingClientRect(); mouse.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1); ray.setFromCamera(mouse, camera); }
+function ghostAt() {
+  const hits = ray.intersectObjects([...objs.values()], true); let p, onTop = false;
+  if (hits.length) { p = hits[0].point.clone(); const n = hits[0].face ? hits[0].face.normal.clone().transformDirection(hits[0].object.matrixWorld) : V(0, 1, 0); onTop = n.y > 0.6; if (!onTop) p.addScaledVector(n, 0.01); }
+  else { const t = -ray.ray.origin.y / ray.ray.direction.y; if (!(t > 0)) return null; p = ray.ray.at(t, V(0, 0, 0)); }
+  p.x = snapV(p.x); p.z = snapV(p.z); if (!onTop && hits.length) p.y = snapV(p.y); if (!hits.length) p.y = 0;
+  if ($('snapBtn').getAttribute('aria-pressed') === 'true') snapToNeighbours(ghost, p);
+  return p; }
+// line the piece's edges up with the nearest edges of pieces close by (so walls and beams meet cleanly)
+function snapToNeighbours(o, p) {
+  if (!o) return; o.position.copy(p); o.updateMatrixWorld(true); const gb = new THREE.Box3().setFromObject(o); const TH = 0.35;
+  const near = []; for (const x of objs.values()) { const b = new THREE.Box3().setFromObject(x); if (b.distanceToPoint(gb.getCenter(V(0, 0, 0))) < Math.max(4, gb.getSize(V(0, 0, 0)).length())) near.push(b); }
+  for (const ax of ['x', 'z', 'y']) { let best = null;
+    for (const b of near) for (const [g, t] of [[gb.min[ax], b.min[ax]], [gb.min[ax], b.max[ax]], [gb.max[ax], b.min[ax]], [gb.max[ax], b.max[ax]]]) { const d = t - g; if (Math.abs(d) < TH && (best === null || Math.abs(d) < Math.abs(best))) best = d; }
+    if (best !== null && !(ax === 'y' && Math.abs(best) > 0.2)) p[ax] += best; } }
+
+// ------------------------------------------------------------ mouse
+let down = null, boxSel = null;
+canvas.addEventListener('pointerdown', e => { if (e.button !== 0) return; down = { x: e.clientX, y: e.clientY, shift: e.shiftKey };
+  if (e.shiftKey && !tc.dragging) { controls.enabled = false; boxSel = { x: e.clientX, y: e.clientY }; } });
+canvas.addEventListener('pointermove', e => {
+  setMouse(e);
+  if (boxSel) { const r = wrap.getBoundingClientRect(), b = $('selBox'); b.hidden = false; const x0 = Math.min(boxSel.x, e.clientX) - r.left, y0 = Math.min(boxSel.y, e.clientY) - r.top; Object.assign(b.style, { left: x0 + 'px', top: y0 + 'px', width: Math.abs(e.clientX - boxSel.x) + 'px', height: Math.abs(e.clientY - boxSel.y) + 'px' }); return; }
+  if (mode === 'apart' && apartSrc) { const h = ray.intersectObjects(apartMeshes.filter(m => m.visible), false)[0]; const i = h ? h.object.userData.i : -1; if (i !== hover) { hover = i; paintApart(); const p = i >= 0 ? apartSrc.pieces[i] : null; $('hudL').textContent = p ? `${p.mat} · ${sizeTxt([p.size.x, p.size.y, p.size.z])} · ${p.tris} triangles` : '—'; } }
+  if (mode === 'build' && ghost) { const p = ghostAt(); ghost.visible = !!p; if (p) { ghost.position.copy(p); $('hudL').textContent = `x ${p.x.toFixed(2)}  y ${p.y.toFixed(2)}  z ${p.z.toFixed(2)}`; } }
+});
+window.addEventListener('pointerup', e => {
+  if (boxSel) { const r = canvas.getBoundingClientRect(), x0 = Math.min(boxSel.x, e.clientX), x1 = Math.max(boxSel.x, e.clientX), y0 = Math.min(boxSel.y, e.clientY), y1 = Math.max(boxSel.y, e.clientY); $('selBox').hidden = true; controls.enabled = true; boxSel = null;
+    const inBox = o => { const c = new THREE.Box3().setFromObject(o).getCenter(V(0, 0, 0)).project(camera); const sx = (c.x + 1) / 2 * r.width + r.left, sy = (1 - c.y) / 2 * r.height + r.top; return c.z < 1 && sx >= x0 && sx <= x1 && sy >= y0 && sy <= y1; };
+    if (x1 - x0 > 4 && y1 - y0 > 4) { if (mode === 'apart') { for (const m of apartMeshes) if (m.visible && inBox(m)) apartSel.add(m.userData.i); updateApart(); } else { const ids = [...objs].filter(([, o]) => inBox(o)).map(([id]) => id); setSel([...sel, ...ids]); } down = null; return; } }
+  if (!down || e.target !== canvas) { down = null; return; } const moved = Math.hypot(e.clientX - down.x, e.clientY - down.y) > 5, shift = down.shift; down = null; if (moved || tc.dragging) return;
+  setMouse(e);
+  if (mode === 'apart' && apartSrc) { const h = ray.intersectObjects(apartMeshes.filter(m => m.visible), false)[0]; if (!h) { if (!shift) { apartSel.clear(); updateApart(); } return; } const i = h.object.userData.i; if (apartSel.has(i)) apartSel.delete(i); else apartSel.add(i); updateApart(); return; }
+  if (mode === 'build') {
+    if (ghost && ghostPart) { const p = ghostAt(); if (!p) return; const it = { id: uid(), part: ghostPart.id, p: p.toArray().map(v => +v.toFixed(3)), r: [0, +(ghost.rotation.y * 180 / Math.PI).toFixed(2), 0], s: [1, 1, 1] }; if (!design.parts) design.parts = []; design.items.push(it); commit(); rebuild(); return; }
+    const h = ray.intersectObjects([...objs.values()], true)[0]; let o = h && h.object; while (o && !o.userData.item) o = o.parent; const id = o && o.userData.item;
+    if (!id) { if (!shift) setSel([]); return; } if (shift) { const s = new Set(sel); s.has(id) ? s.delete(id) : s.add(id); setSel([...s]); } else setSel([id]); }
+});
+canvas.addEventListener('contextmenu', e => e.preventDefault());
+
+// ------------------------------------------------------------ keys
+window.addEventListener('keydown', e => {
+  if (/INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName)) return;
+  const k = e.key.toLowerCase(), step = gridStep() || 0.05, rot = +$('rotSel').value * Math.PI / 180;
+  if ((e.ctrlKey || e.metaKey) && k === 'z') { e.preventDefault(); (e.shiftKey ? $('redoBtn') : $('undoBtn')).click(); return; }
+  if ((e.ctrlKey || e.metaKey) && k === 'y') { e.preventDefault(); $('redoBtn').click(); return; }
+  if ((e.ctrlKey || e.metaKey) && k === 'd') { e.preventDefault(); dup(); return; }
+  if ((e.ctrlKey || e.metaKey) && k === 's') { e.preventDefault(); save(); return; }
+  if (k === 'escape') { if (ghost) { picked = null; stopPlacing(); renderLib(); } else if (mode === 'apart') { apartSel.clear(); updateApart(); } else setSel([]); hud(); return; }
+  if (mode !== 'build') return;
+  if (k === 'r') { const d = e.shiftKey ? -rot : rot; if (ghost) { ghostRot += d; ghost.rotation.y = ghostRot; return; } if (sel.size) { dragStart(); pivot.rotation.y += d; pivot.updateMatrixWorld(); tc.dispatchEvent({ type: 'objectChange' }); applyPivot(); setSel([...sel]); commit(); } return; }
+  if (k === 'delete' || k === 'backspace') { if (!sel.size) return; design.items = design.items.filter(i => !sel.has(i.id)); sel.clear(); commit(); rebuild(); return; }
+  if (k === 'g') { setTcMode('translate'); return; } if (k === 't') { setTcMode('rotate'); return; }
+  const mv = { arrowleft: [-step, 0, 0], arrowright: [step, 0, 0], arrowup: [0, 0, -step], arrowdown: [0, 0, step], pageup: [0, step, 0], pagedown: [0, -step, 0] }[k];
+  if (mv && sel.size) { e.preventDefault(); // nudge relative to where the camera looks, so "up" moves away from you
+    const f = V(0, 0, 0); camera.getWorldDirection(f); f.y = 0; f.normalize(); const rgt = V(-f.z, 0, f.x); const d = V(0, mv[1], 0).addScaledVector(rgt, mv[0]).addScaledVector(f, -mv[2]);
+    if (Math.abs(d.x) > Math.abs(d.z)) d.z = 0; else d.x = 0; if (d.x) d.x = Math.sign(d.x) * step; if (d.z) d.z = Math.sign(d.z) * step;
+    for (const id of sel) { const it = design.items.find(i => i.id === id); it.p = [it.p[0] + d.x, it.p[1] + d.y, it.p[2] + d.z].map(v => +v.toFixed(3)); placeObj(objs.get(id), it); } setSel([...sel]); commit(); }
+});
+function dup() { if (!sel.size) return; const g = gridStep() || 0.5; const add = []; for (const id of sel) { const it = design.items.find(i => i.id === id); add.push({ ...JSON.parse(JSON.stringify(it)), id: uid(), p: [it.p[0] + g * 2, it.p[1], it.p[2]] }); }
+  design.items.push(...add); commit(); rebuild().then(() => setSel(add.map(a => a.id))); }
+$('dupBtn').onclick = dup; $('delBtn').onclick = () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete' }));
+$('mirBtn').onclick = () => { for (const id of sel) { const it = design.items.find(i => i.id === id); it.s[0] = -it.s[0]; placeObj(objs.get(id), it); } commit(); setSel([...sel]); };
+function hud() { $('hudR').textContent = mode === 'apart' ? 'Click pieces to select them · Shift-drag for an area · drag to turn the view' : ghost ? 'Click to place · R to turn · Esc to stop' : 'Click to select · drag the handle to move · drag to turn the view'; }
+
+// mirrored pieces need both faces drawn
+const _place = placeObj; placeObj = (o, it) => { _place(o, it); const neg = it.s[0] * it.s[1] * it.s[2] < 0; o.traverse(m => { if (m.isMesh) for (const x of (Array.isArray(m.material) ? m.material : [m.material])) x.side = neg ? THREE.DoubleSide : x.side; }); };
+
+// ------------------------------------------------------------ framing
+function frame(box) { if (box.isEmpty()) return; const c = box.getCenter(V(0, 0, 0)), r = box.getSize(V(0, 0, 0)).length() / 2; controls.target.copy(c); camera.position.copy(c).add(V(1, 0.7, 1.2).normalize().multiplyScalar(r / Math.sin(camera.fov * Math.PI / 360) * 0.9 + 1)); camera.near = Math.max(0.05, r / 500); camera.far = r * 40 + 200; camera.updateProjectionMatrix(); }
+function fitDesign() { const b = new THREE.Box3().setFromObject(buildRoot); if (b.isEmpty()) { controls.target.set(0, 1, 0); camera.position.set(10, 8, 12); } else frame(b); }
+$('fitBtn').onclick = () => mode === 'apart' ? frame(new THREE.Box3().setFromObject(apartRoot)) : fitDesign();
+
+// ------------------------------------------------------------ files
+async function listDesigns() { try { const l = await fetch('/api/buildings').then(r => r.json()); $('openSel').innerHTML = '<option value="">Open…</option>' + l.map(d => `<option></option>`).join(''); [...$('openSel').options].slice(1).forEach((o, i) => { o.value = l[i].name; o.textContent = l[i].name.replace(/\.wfbuild\.json$/, ''); }); } catch {} }
+async function save() {
+  design.name = $('nameIn').value.trim() || 'New building';
+  const used = new Set(design.items.map(i => i.part));
+  const out = { format: 'worldforge-building', version: 1, name: design.name, parts: LIB.parts.filter(p => used.has(p.id)), items: design.items };
+  try { const r = await fetch('/api/buildings/' + encodeURIComponent(design.name), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(out, null, 1) }); const j = await r.json(); if (!r.ok) throw new Error(j.error || r.status);
+    dirty = false; status('Saved ' + j.name, 'ok'); listDesigns(); } catch (e) { status('Couldn\'t save: ' + e.message, 'err'); } }
+$('saveBtn').onclick = save;
+$('openSel').onchange = async () => { const n = $('openSel').value; if (!n) return; $('openSel').value = ''; if (dirty && !confirm('Open another building? Unsaved changes to this one will be lost.')) return;
+  try { const d = await fetch('/api/buildings/' + encodeURIComponent(n)).then(r => { if (!r.ok) throw new Error(r.status); return r.json(); });
+    for (const p of d.parts || []) if (!LIB.parts.some(q => q.id === p.id)) LIB.parts.push(p); renderLib(); saveLib();
+    design = { name: d.name, items: d.items || [] }; $('nameIn').value = d.name; for (const o of objs.values()) buildRoot.remove(o); objs.clear(); undo.length = redo.length = 0; lastSnap = JSON.stringify(design.items); dirty = false; $('undoBtn').disabled = $('redoBtn').disabled = true;
+    setMode('build'); status('Opening…'); await rebuild(); fitDesign(); status('Opened ' + d.name, 'ok'); } catch (e) { status('Couldn\'t open it: ' + e.message, 'err'); } };
+$('newBtn').onclick = () => { if (dirty && !confirm('Start a new building? Unsaved changes will be lost.')) return; design = { name: 'New building', items: [] }; $('nameIn').value = design.name; for (const o of objs.values()) buildRoot.remove(o); objs.clear(); undo.length = redo.length = 0; lastSnap = '[]'; dirty = false; $('undoBtn').disabled = $('redoBtn').disabled = true; setSel([]); stats(); fitDesign(); };
+$('exportBtn').onclick = () => { if (!design.items.length) { status('Nothing to export yet.', 'err'); return; } setSel([]);
+  const root = new THREE.Group(); root.name = design.name || 'building'; for (const o of objs.values()) { const c = o.clone(true); c.traverse(x => { x.userData = {}; }); root.add(c); }
+  new THREE.GLTFExporter().parse(root, res => { const url = URL.createObjectURL(new Blob([res], { type: 'model/gltf-binary' })); const a = document.createElement('a'); a.href = url; a.download = (design.name || 'building').replace(/[^\w -]+/g, '_') + '.glb'; a.click(); setTimeout(() => URL.revokeObjectURL(url), 5000); status('Exported ' + a.download, 'ok'); }, { binary: true }); };
+window.addEventListener('beforeunload', e => { if (dirty) { e.preventDefault(); e.returnValue = ''; } });
+
+// ------------------------------------------------------------ start
+hud(); stats(); loadIndex(); loadLib(); listDesigns(); setMode('build');
+window.WFB = { tc, pivot, get design() { return design; }, updateApart, LIB, SOURCES, openApart, setMode, objs, apartSel: () => apartSel, get apartSrc() { return apartSrc; }, camera, controls, frame, rebuild, setSel, startPlacing, get picked() { return picked; }, set picked(v) { picked = v; }, renderLib, commit, save };
+</script>
+</body>
+</html>

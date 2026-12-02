@@ -8,9 +8,9 @@ from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 from urllib.parse import unquote, urlparse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-APP, CACHE, MAPS = (os.path.join(HERE, d) for d in ("app", "cache", "maps"))
+APP, CACHE, MAPS, BUILDS = (os.path.join(HERE, d) for d in ("app", "cache", "maps", "buildings"))
 PORT = int(sys.argv[sys.argv.index("--port") + 1]) if "--port" in sys.argv else 8777
-os.makedirs(MAPS, exist_ok=True)
+os.makedirs(MAPS, exist_ok=True); os.makedirs(BUILDS, exist_ok=True)
 TYPES = {".glb": "model/gltf-binary", ".bin": "application/octet-stream", ".json": "application/json", ".js": "text/javascript",
          ".txt": "text/plain; charset=utf-8", ".html": "text/html; charset=utf-8", ".jpg": "image/jpeg", ".png": "image/png"}
 
@@ -18,6 +18,14 @@ def safe_name(n):
     n = os.path.basename(unquote(n))
     n = re.sub(r"[^A-Za-z0-9._ -]+", "_", n).strip(" .") or "map"
     if not n.endswith(".wfmap.json"): n += ".wfmap.json"
+    return n
+
+def build_name(n):
+    """Building designs: <name>.wfbuild.json; the kept-pieces library is _library.wfpieces.json"""
+    n = os.path.basename(unquote(n))
+    if n in ("_library", "_library.wfpieces.json"): return "_library.wfpieces.json"
+    n = re.sub(r"[^A-Za-z0-9._ -]+", "_", n).strip(" .") or "building"
+    if not n.endswith(".wfbuild.json"): n += ".wfbuild.json"
     return n
 
 import traceback
@@ -62,6 +70,11 @@ class Handler(SimpleHTTPRequestHandler):
             return self.send_json(200, sorted(out, key=lambda m: -m["modified"]))
         if path.startswith("/api/maps/"):
             return self.send_file(os.path.join(MAPS, safe_name(path[len("/api/maps/"):])))
+        if path == "/api/buildings":
+            out = [{"name": f, "modified": os.path.getmtime(os.path.join(BUILDS, f))} for f in os.listdir(BUILDS) if f.endswith(".wfbuild.json")]
+            return self.send_json(200, sorted(out, key=lambda m: -m["modified"]))
+        if path.startswith("/api/buildings/"):
+            return self.send_file(os.path.join(BUILDS, build_name(path[len("/api/buildings/"):])))
         if path.startswith("/cache/scenery/tex/"): path = "/cache/tex/" + path[len("/cache/scenery/tex/"):]
         if path.startswith("/cache/"):
             p = self.resolve(CACHE, path[len("/cache/"):])
@@ -71,6 +84,7 @@ class Handler(SimpleHTTPRequestHandler):
         return self.send_file(p) if p else self.send_json(403, {"error": "no"})
     def do_POST(self):
         path = unquote(urlparse(self.path).path)
+        if path.startswith("/api/buildings/"): return self.save_building(path[len("/api/buildings/"):])
         if not path.startswith("/api/maps/"): return self.send_json(404, {"error": "not found"})
         n = int(self.headers.get("Content-Length") or 0)
         if n > 200_000_000: return self.send_json(413, {"error": "map file too large"})
@@ -85,6 +99,21 @@ class Handler(SimpleHTTPRequestHandler):
         with open(dst + ".tmp", "wb") as f: f.write(body)
         os.replace(dst + ".tmp", dst)
         return self.send_json(200, {"ok": True, "name": name, "path": dst})
+
+def _save_building(self, rel):
+    n = int(self.headers.get("Content-Length") or 0)
+    if n > 100_000_000: return self.send_json(413, {"error": "too large"})
+    body = self.rfile.read(n)
+    try:
+        m = json.loads(body)
+        if m.get("format") not in ("worldforge-building", "worldforge-pieces"): raise ValueError("not a WorldForge building")
+    except Exception as e:
+        return self.send_json(400, {"error": str(e)})
+    name = build_name(rel); dst = os.path.join(BUILDS, name)
+    with open(dst + ".tmp", "wb") as f: f.write(body)
+    os.replace(dst + ".tmp", dst)
+    return self.send_json(200, {"ok": True, "name": name, "path": dst})
+Handler.save_building = _save_building
 
 def main():
     if not os.path.exists(os.path.join(CACHE, "terrain.bin")):
