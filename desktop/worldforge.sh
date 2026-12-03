@@ -8,8 +8,9 @@ PY=$(command -v python3 || command -v python)
 #   ./worldforge.sh --find "player|avatar"           search all the game's files for models by name (see find_models.py)
 #   ./worldforge.sh --bundle 3dd7343791f18bee35cd73b053204f0d   every mesh and texture inside one game file
 #   ./worldforge.sh --dump "mould|mold"             everything with that name: models, textures, sprites and script settings (see dump_assets.py)
+#   ./worldforge.sh --meshpack "Greater Gotera"     a prefab's meshes, skinning and materials as cache/meshpack/<name>.meshpack (see export_meshpack.py)
 FIND=""; TOOL=find_models.py
-if [ "$1" = "--find" ]; then FIND="--find=$2"; shift 2; elif [ "$1" = "--bundle" ]; then FIND="--bundle=$2"; shift 2; elif [ "$1" = "--dump" ]; then FIND="--find=$2"; TOOL=dump_assets.py; shift 2; fi
+if [ "$1" = "--find" ]; then FIND="--find=$2"; shift 2; elif [ "$1" = "--bundle" ]; then FIND="--bundle=$2"; shift 2; elif [ "$1" = "--dump" ]; then FIND="--find=$2"; TOOL=dump_assets.py; shift 2; elif [ "$1" = "--meshpack" ]; then FIND="--root=$2"; TOOL=export_meshpack.py; shift 2; fi
 
 # where's the game? (the folder that contains "A Township Tale_Data")
 GAME="$1"
@@ -29,7 +30,7 @@ if [ -n "$FIND" ]; then
   [ -x .venv/bin/python ] && PY="$(pwd)/.venv/bin/python"
   "$PY" -c "import UnityPy" 2>/dev/null || { echo "UnityPy isn't set up yet: run ./worldforge.sh once first."; exit 1; }
   "$PY" "$TOOL" "$FIND" "$GAME"
-  if [ "$TOOL" = dump_assets.py ]; then echo; echo "Results are in cache/dump, zipped as:"; ls -1 cache/dump_*.zip 2>/dev/null; else echo; echo "Results are in cache/found"; fi; exit 0
+  if [ "$TOOL" = export_meshpack.py ]; then echo; echo "Results are in cache/meshpack"; elif [ "$TOOL" = dump_assets.py ]; then echo; echo "Results are in cache/dump, zipped as:"; ls -1 cache/dump_*.zip 2>/dev/null; else echo; echo "Results are in cache/found"; fi; exit 0
 fi
 
 if [ ! -f cache/terrain.bin ]; then

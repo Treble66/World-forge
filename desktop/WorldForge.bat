@@ -11,6 +11,15 @@ if /i "%~1"=="--dump" (
   pause
   exit /b 0
 )
+rem  WorldForge.bat --meshpack "Greater Gotera" : write that prefab's meshes, skinning and materials to cache\meshpack (for TalesUntold on Quest)
+if /i "%~1"=="--meshpack" (
+  py -c "import UnityPy" 2>nul || py -m pip install UnityPy
+  py export_meshpack.py "--root=%~2" %3
+  echo.
+  echo Results are in cache\meshpack
+  pause
+  exit /b 0
+)
 if not exist cache\terrain.bin (
   py -c "import UnityPy" 2>nul || py -m pip install UnityPy
   echo First run: reading your game files into the cache. This takes a while.
