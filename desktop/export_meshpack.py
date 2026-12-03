@@ -9,12 +9,12 @@ Finds the root GameObject with exactly that name in the PC game's main files and
 (and a small <name>.txt listing what is inside). Uses build_cache.py's game path and helpers.
 
 File format (little-endian; str = int32 byte length + UTF-8):
-    "TUMP" int32 version(1) str rootName
+    "TUMP" int32 version(2) str rootName
     int32 nodeCount   { str path, 3f localPos, 4f localRot(xyzw), 3f localScale }      every transform under the root ("" = root)
     int32 texCount    { str name, int32 len, bytes png }
     int32 matCount    { str name, str shader, 4f colour, int32 texIndex(-1 none) }
     int32 rendCount   { str path, byte skinned, int32 n, n*int32 materialIndex,
-                        str meshName, int32 vCount, v*3f pos, byte hasN [v*3f], byte hasUV [v*2f], byte hasCol [v*4f],
+                        str meshName, int32 vCount, v*3f pos, byte hasN [v*3f], byte hasUV [v*2f], byte hasCol [v*4f], byte extraUvCount { byte channel(1-7), byte dims(2-4), v*dims f },
                         int32 subCount { int32 n, n*int32 index },
                         if skinned: v*(4f weights, 4i bone indices), int32 bpCount bp*16f (column-major),
                                     int32 boneCount bones*str path, str rootBonePath, 3f boundsCentre, 3f boundsExtent }
@@ -77,7 +77,7 @@ def main():
         if r is None: return None
         return tr_path.get((r.assets_file.name, r.path_id))
 
-    w = W(); w.b.write(b"TUMP"); w.i(1); w.s(ROOT)
+    w = W(); w.b.write(b"TUMP"); w.i(2); w.s(ROOT)
     w.i(len(nodes))
     for p, t in nodes:
         w.s(p); w.f(*bc.v3(t.m_LocalPosition)); w.f(*bc.v4(t.m_LocalRotation)); w.f(*bc.v3(t.m_LocalScale))
@@ -143,6 +143,14 @@ def main():
             rw.by(len(N) == nv); [rw.f(*v) for v in N] if len(N) == nv else None
             rw.by(len(U) == nv); [rw.f(*v) for v in U] if len(U) == nv else None
             rw.by(bool(C)); [rw.f(*v) for v in C]
+            extra = []                                   # uv1..uv7 (the atlas shaders read each part's atlas rectangle from uv3)
+            for ch in range(1, 8):
+                E = getattr(h, f"m_UV{ch}", None) or []
+                if len(E) == nv and len(E[0]) >= 2: extra.append((ch, min(4, len(E[0])), E))
+            rw.b.write(struct.pack("<B", len(extra)))
+            for ch, dims, E in extra:
+                rw.b.write(struct.pack("<BB", ch, dims))
+                for e in E: rw.f(*[float(x) for x in list(e)[:dims]])
             rw.i(len(subs))
             for tri in subs:
                 flat = [int(i) for t in tri for i in t]; rw.i(len(flat)); rw.b.write(struct.pack("<%di" % len(flat), *flat))
@@ -163,7 +171,7 @@ def main():
                 rw.s(path_of_transform(smr.m_RootBone) or "")
                 aabb = smr.m_AABB; rw.f(*bc.v3(aabb.m_Center)); rw.f(*bc.v3(aabb.m_Extent))
             out_r.append(rw.b.getvalue())
-            listing.append(f"{'skinned' if smr is not None else 'mesh   '}  {path}  verts {nv}  materials {[mats[i][0] if i >= 0 else '-' for i in ms]}")
+            listing.append(f"{'skinned' if smr is not None else 'mesh   '}  {path}  verts {nv}  uv channels {[0] + [e[0] for e in extra]}  materials {[mats[i][0] if i >= 0 else '-' for i in ms]}")
         except Exception as e:
             listing.append(f"FAILED   {path}: {repr(e)[:160]}"); bc.log("  ", path, "failed:", repr(e)[:160])
 
