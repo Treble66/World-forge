@@ -84,11 +84,46 @@ def refs_of(obj, limit=60):
     walk(root, 0); return out
 
 
+def _all_files(env):
+    """Every serialized file the environment holds, including those inside bundles, by lower-case name."""
+    out = {}
+    def walk(f, name):
+        sub = getattr(f, "files", None)
+        if isinstance(sub, dict):
+            for k, v in sub.items(): walk(v, k)
+        if hasattr(f, "objects") and isinstance(getattr(f, "objects"), dict): out[os.path.basename(str(name)).lower()] = f
+    for k, v in getattr(env, "files", {}).items(): walk(v, k)
+    return out
+
+
 def script_name(obj):
+    """The MonoBehaviour's class name. Works without script layouts too: the m_Script pointer sits at a fixed place
+    at the start of every MonoBehaviour (after m_GameObject and m_Enabled), and the MonoScript it points at is plain."""
     try:
         s = bc.deref(bc.parse(obj).m_Script)
-        return getattr(s, "m_ClassName", None)
-    except Exception: return None
+        n = getattr(s, "m_ClassName", None)
+        if n: return (getattr(s, "m_Namespace", "") + "." if getattr(s, "m_Namespace", "") else "") + n
+    except Exception: pass
+    try:
+        import struct
+        raw = obj.get_raw_data(); big = getattr(obj.reader, "endian", "<") == ">"
+        e = ">" if big else "<"
+        fid, pid = struct.unpack(e + "iq", raw[16:28])
+        af = obj.assets_file
+        if fid == 0: target = af
+        else:
+            ext = os.path.basename(af.externals[fid - 1].path).lower()
+            env = getattr(af, "environment", None) or getattr(getattr(af, "parent", None), "environment", None)
+            files = _all_files(env) if env is not None else {}
+            target = files.get(ext) or next((v for k, v in files.items() if k.endswith(ext) or ext.endswith(k)), None)
+        if target is None: return f"?script {fid}:{pid}"
+        ms = target.objects.get(pid)
+        if ms is None: return f"?script {fid}:{pid}"
+        d = ms.read()
+        ns = getattr(d, "m_Namespace", "") or ""
+        return (ns + "." if ns else "") + (getattr(d, "m_ClassName", None) or getattr(d, "m_Name", "?"))
+    except Exception as ex:
+        return f"?script ({repr(ex)[:60]})"
 
 
 def dump_obj(obj, fn, why, depth=0):
