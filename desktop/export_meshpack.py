@@ -138,7 +138,10 @@ def main():
             if C and max(max(c[:3]) for c in C[:64]) > 1.5: C = [tuple(x / 255 for x in c) for c in C]
             subs = h.get_triangles()
             ms = [material(m) for m in (rend.m_Materials or [])]
-            rw = W(); rw.s(path); rw.by(smr is not None); rw.i(len(ms)); [rw.i(x) for x in ms]
+            skinned = smr is not None
+            if skinned and len(getattr(h, "m_BoneWeights", None) or []) != nv:
+                skinned = False                           # a skinned renderer with no weights: draw it as a plain mesh where it sits
+            rw = W(); rw.s(path); rw.by(skinned); rw.i(len(ms)); [rw.i(x) for x in ms]
             rw.s(getattr(mesh, "m_Name", "")); rw.i(nv); [rw.f(*v) for v in V]
             rw.by(len(N) == nv); [rw.f(*v) for v in N] if len(N) == nv else None
             rw.by(len(U) == nv); [rw.f(*v) for v in U] if len(U) == nv else None
@@ -154,7 +157,7 @@ def main():
             rw.i(len(subs))
             for tri in subs:
                 flat = [int(i) for t in tri for i in t]; rw.i(len(flat)); rw.b.write(struct.pack("<%di" % len(flat), *flat))
-            if smr is not None:
+            if skinned:
                 BW = getattr(h, "m_BoneWeights", None) or []; BI = getattr(h, "m_BoneIndices", None) or []
                 if len(BW) != nv or len(BI) != nv: raise RuntimeError(f"no skin weights ({len(BW)}/{len(BI)} for {nv} verts)")
                 for wt, bi in zip(BW, BI):
@@ -171,7 +174,7 @@ def main():
                 rw.s(path_of_transform(smr.m_RootBone) or "")
                 aabb = smr.m_AABB; rw.f(*bc.v3(aabb.m_Center)); rw.f(*bc.v3(aabb.m_Extent))
             out_r.append(rw.b.getvalue())
-            listing.append(f"{'skinned' if smr is not None else 'mesh   '}  {path}  verts {nv}  uv channels {[0] + [e[0] for e in extra]}  materials {[mats[i][0] if i >= 0 else '-' for i in ms]}")
+            listing.append(f"{'skinned' if skinned else 'mesh   '}  {path}  verts {nv}  uv channels {[0] + [e[0] for e in extra]}  materials {[mats[i][0] if i >= 0 else '-' for i in ms]}")
         except Exception as e:
             listing.append(f"FAILED   {path}: {repr(e)[:160]}"); bc.log("  ", path, "failed:", repr(e)[:160])
 
