@@ -2,6 +2,15 @@
 title WorldForge Desktop
 cd /d "%~dp0"
 where py >nul 2>nul || (echo Python isn't installed. Get it from https://www.python.org/downloads/ and tick "Add python.exe to PATH". & pause & exit /b 1)
+rem  WorldForge.bat --dump "name"  : dump everything with that name (models, textures, script settings) to cache\dump_<name>.zip
+if /i "%~1"=="--dump" (
+  py -c "import UnityPy" 2>nul || py -m pip install UnityPy
+  py dump_assets.py "--find=%~2" %3
+  echo.
+  echo Results are in cache\dump, zipped in cache\dump_*.zip
+  pause
+  exit /b 0
+)
 if not exist cache\terrain.bin (
   py -c "import UnityPy" 2>nul || py -m pip install UnityPy
   echo First run: reading your game files into the cache. This takes a while.
