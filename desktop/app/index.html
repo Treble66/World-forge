@@ -1409,7 +1409,7 @@ function renderModded(box) {
   }
   updatePreview();
   const p = document.createElement('div'); p.className = 'note';
-  p.textContent = 'Built in game by the Tales Untold mod (players need it). Put the saved map file in the server\'s UserData folder as TalesUntold_Map.wfmap.json; the server builds these from its "modded" list.';
+  p.textContent = 'Built in game by the Tales Untold mod (players need it). To play the map: save it, and put the file in the UserData folder of the server AND every player as TalesUntold_Map.wfmap.json (or set worldforge_map to a web address of it). Tales Untold applies the terrain, objects, map pieces and these Modded things.';
   box.append(p);
 }
 $('prefabSearch').oninput = renderPrefabs;
