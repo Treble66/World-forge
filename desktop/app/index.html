@@ -171,6 +171,7 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
       <button data-kind="spawner" aria-pressed="true">Spawners</button>
       <button data-kind="creature" aria-pressed="false">Creatures</button>
       <button data-kind="all" aria-pressed="false">Everything</button>
+      <button data-kind="modded" aria-pressed="false">Modded</button>
       <button data-kind="scenery" aria-pressed="false" hidden>Map pieces</button>
     </div>
     <input type="search" id="prefabSearch" placeholder="Search 1,334 things">
@@ -873,7 +874,99 @@ function assemble(p, world, group, root) {
     assemble(c, ins && ins.m ? sw.multiply(M4(ins.m).invert()) : sw, group, false);
   }
 }
+// ---------------------------------------------------------------- Modded: things the Tales Untold mod builds in game (the server reads them from the map file's "modded" list)
+const SHRINES = [['vitality', 'Vitality', '#2aa8ff'], ['might', 'Might', '#ff3a2e'], ['fortune', 'Fortune', '#ffb81f'], ['hunter', 'the Hunter', '#46e05e'],
+                 ['insight', 'Insight', '#a96bff'], ['strength', 'Strength', '#ff7518'], ['swiftness', 'Swiftness', '#22f0cf'], ['hearth', 'the Hearth', '#ff5fa2']];
+// parts: [prefab, x, y, z, yaw°, scale (number or [x,y,z]), stand ('flat' = thinnest side up, 'tall' = longest side up, '' = as it comes), y is the 'bottom' | 'top']
+const MODDED = {
+  enchanting_station: { name: 'Enchanting Station', type: 'enchanting_station', one: true,
+    note: 'The enchanting station with its Enchanting Table (to its left). Only one: placing it again moves it. In game the server builds it here instead of between the Forge and the Ore Storage.',
+    parts: [
+      ...[[-1.675, -1.675], [1.675, -1.675], [-1.675, 1.675], [1.675, 1.675]].map(([x, z]) => ['Ruins_Elevator_Puzzle_Square', x, 0.16, z, 0, 1, 'flat', 'top']),
+      ['Tall_Support_Beams', -2.7, 0.11, -2.5, 0, [0.6, 1, 0.6], 'tall', 'bottom'], ['Tall_Support_Beams', 2.7, 0.11, -2.5, 0, [0.6, 1, 0.6], 'tall', 'bottom'],
+      ['item_pedestal_puzzle_base', 0, 0.16, 0.4, 0, 1.25, '', 'bottom'], ['Crystal_Gem_Blue', 0, 1.55, 0.4, 0, 2.2, '', 'bottom'],
+      ['item_pedestal_puzzle_base', 2.05, 0.16, 1.15, -29, [0.62, 1.05, 0.62], '', 'bottom'], ['Lectern_Flat', 2.4, 0.16, -1.7, -20, 1, '', 'bottom'],
+      ['Ceiling_Lantern_Lit', 0, 2.72, 2.45, 0, 1.2, 'tall', 'top'], ['Barrel_Bag', -3.9, 0, 1.2, 0, 1.2, 'tall', 'bottom'], ['Barrel_Bag', -4.3, 0, 0.2, 57, 1.2, 'tall', 'bottom'],
+      ['Crafting_Deck', -4.6, 0, -1.6, 90, 1, '', 'bottom'], ['Ruins_Pillar_Crystal', 3.9, 0, -0.4, 0, 0.55, 'tall', 'bottom']],
+    extra: g => { pavilion(g); runeRing(g, 0, 0.18, 0.4, 1.8, '#5ab4ff'); } },
+  shrine1: { name: 'Ruins Shrine (Tier I)', type: 'shrine', tier: 1,
+    note: 'Tier I teleport shrine: a ruins dais with four crystal pillars. Stand on its rune ring for 2 seconds: link 0 takes you down to its own dungeon, link 1-40 to the other shrine with that number. Its name shows over it when you come near.',
+    parts: () => [
+      ...[-1, 0, 1].flatMap(i => [-1, 0, 1].map(j => ['Ruins_Elevator_Puzzle_Square', i * 3.35, 0.55, j * 3.35, 0, 1, 'flat', 'top'])),
+      ...[-1, 0, 1].map(i => ['Ruins_Elevator_Puzzle_Square', i * 3.35, 0.28, 6.3, 0, 1, 'flat', 'top']),
+      ...[[-1, -1], [1, -1], [-1, 1], [1, 1]].map(([a, b]) => ['Ruins_Pillar_Crystal', a * 4.3, 0.55, b * 4.3, Math.atan2(a, b) * 180 / Math.PI, 1, 'tall', 'bottom']),
+      ['Ruins_Hand_Touch_Activator', 0, 0.55, 4.6, 0, 1.6, 'tall', 'bottom']],
+    extra: (g, col) => { runeRing(g, 0, 0.57, 0, 2.4, col); column(g, 0, 0.57, 0, 1.1, col); for (const [a, b] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) glowBall(g, a * 4.3, 4.3, b * 4.3, col); } },
+  shrine2: { name: 'Trial Shrine (Tier II)', type: 'shrine', tier: 2,
+    note: 'Tier II teleport shrine: a sealed trial gate in a rock mound, shored with mine timbers. The rune ring in front of the gate is the teleport.',
+    parts: () => [
+      ...Array.from({ length: 9 }, (_, i) => { const a = Math.PI * (0.02 + 0.96 * i / 8); return ['Cave_Explosion_Boulder', Math.cos(a) * 5.8, -2.6, -Math.sin(a) * 4.2 - 5.8, i * 47, 0.62, '', 'bottom']; }),
+      ['MRK_gate_01_1.5x_Variant', 0, 0, -5.2, 90, 1, '', 'bottom'],
+      ['Cave_Wall_Support', -4.2, 0, -4.4, 0, 0.95, 'tall', 'bottom'], ['Cave_Wall_Support', 4.2, 0, -4.4, 180, 0.95, 'tall', 'bottom'],
+      ['Ceiling_Lantern_Lit', -3, 6.98, -4.2, 0, 1.3, 'tall', 'top'], ['Ceiling_Lantern_Lit', 3, 6.98, -4.2, 0, 1.3, 'tall', 'top'],
+      ['MRK_Smelter_Gem_Pedestal_2', 0, 0, -1.6, 0, 0.95, '', 'bottom']],
+    extra: (g, col) => { const b = new THREE.Mesh(new THREE.BoxGeometry(9.4, 0.45, 0.45), new THREE.MeshLambertMaterial({ color: 0xc9905e })); b.position.set(0, 7.2, -4.4); g.add(b); runeRing(g, 0, 0.03, -1.6, 2.2, col); column(g, 0, 7.4, -5.6, 1.0, col); glowBall(g, 0, 3.2, -4.6, col); } },
+  shrine3: { name: 'Hebios Shrine (Tier III)', type: 'shrine', tier: 3,
+    note: 'Tier III teleport shrine: a Hebios gate with a sealed barrier, banners and a palisade. The rune ring in front of the gate is the teleport.',
+    parts: () => [
+      ...[-1, 0, 1].flatMap(i => [-1, 0, 1].map(j => ['Ruins_Elevator_Puzzle_Square', i * 3.35, 0.53, j * 3.35 - 1, 0, 1, 'flat', 'top'])),
+      ...[-1, 0, 1].map(i => ['Ruins_Elevator_Puzzle_Square', i * 3.35, 0.26, 5.4, 0, 1, 'flat', 'top']),
+      ['Ceiling_Lantern_Lit', -1.5, 4.15, -3.15, 0, 1.25, 'tall', 'top'], ['Ceiling_Lantern_Lit', 1.5, 4.15, -3.15, 0, 1.25, 'tall', 'top'],
+      ['MRK_Smelter_Gem_Pedestal_2', 0, 0.53, 0.4, 0, 0.85, '', 'bottom']],
+    extra: (g, col) => { hebios(g, col); runeRing(g, 0, 0.56, 0.4, 1.8, col); column(g, 0, 5.7, -3.4, 0.9, col); } },
+};
+const MODDED_BY_NAME = Object.fromEntries(Object.entries(MODDED).map(([k, d]) => [d.name, k]));
+const shrineCol = o => (SHRINES.find(s => s[0] === o.shrine) || SHRINES[0])[2];
+function standUp(m, how) {
+  if (!how) return;
+  const b = new THREE.Box3().setFromObject(m), s = b.getSize(new THREE.Vector3());
+  if (how === 'flat' && s.y > Math.min(s.x, s.z) * 1.2) { if (s.z < s.x) m.rotation.x += Math.PI / 2; else m.rotation.z += Math.PI / 2; }
+  if (how === 'tall' && s.y < Math.max(s.x, s.z) * 0.9) { if (s.z > s.x) m.rotation.x -= Math.PI / 2; else m.rotation.z += Math.PI / 2; }
+}
+function moddedPart(g, [name, x, y, z, yaw, sc, stand, anchor]) {
+  const m = partMesh(name); if (!m) return;
+  const inner = new THREE.Group(); inner.add(m); standUp(inner, stand); inner.updateMatrixWorld(true);
+  const outer = new THREE.Group(); outer.add(inner);
+  if (Array.isArray(sc)) outer.scale.set(...sc); else outer.scale.setScalar(sc || 1);
+  outer.rotation.y = THREE.MathUtils.degToRad(yaw || 0); outer.updateMatrixWorld(true);
+  const b = new THREE.Box3().setFromObject(outer), c = b.getCenter(new THREE.Vector3());
+  outer.position.set(x - c.x, (anchor === 'top' ? y - b.max.y : y - b.min.y), z - c.z);
+  g.add(outer);
+}
+const LAMB = c => new THREE.MeshLambertMaterial({ color: c });
+function addBox(g, w, h, d, c, x, y, z, rx = 0, rz = 0) { const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), LAMB(c)); m.position.set(x, y, z); m.rotation.set(rx, 0, rz); g.add(m); return m; }
+function addCyl(g, r0, r1, h, c, x, y, z, seg = 10) { const m = new THREE.Mesh(new THREE.CylinderGeometry(r0, r1, h, seg), LAMB(c)); m.position.set(x, y + h / 2, z); g.add(m); return m; }
+function runeRing(g, x, y, z, r, col) { const m = new THREE.Mesh(new THREE.RingGeometry(r * 0.93, r, 48), new THREE.MeshBasicMaterial({ color: col, side: THREE.DoubleSide, transparent: true, opacity: 0.9 })); m.rotation.x = -Math.PI / 2; m.position.set(x, y, z); g.add(m);
+  const m2 = new THREE.Mesh(new THREE.RingGeometry(r * 0.72, r * 0.75, 48), m.material); m2.rotation.x = -Math.PI / 2; m2.position.set(x, y, z); g.add(m2); }
+function column(g, x, y, z, r, col) { const m = new THREE.Mesh(new THREE.CylinderGeometry(r, r * 1.2, 14, 24, 1, true), new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.18, side: THREE.DoubleSide, depthWrite: false })); m.position.set(x, y + 7, z); g.add(m); }
+function glowBall(g, x, y, z, col) { const m = new THREE.Mesh(new THREE.SphereGeometry(0.35, 12, 8), new THREE.MeshBasicMaterial({ color: col })); m.position.set(x, y, z); g.add(m); }
+function pavilion(g) {   // front posts, beams and the sloping plank roof (the same numbers the mod uses)
+  const wood = 0xd08a52, band = 0x1b1d20, front = 2.85, back = 3.51;
+  for (const x of [-3, 3]) { addCyl(g, 0.14, 0.16, front, wood, x, 0, 2.6); for (const y of [0.5, 1.6, front - 0.25]) addCyl(g, 0.17, 0.17, 0.16, band, x, y - 0.08, 2.6); }
+  addBox(g, 6.6, 0.26, 0.26, wood, 0, front, 2.6); addBox(g, 6.6, 0.26, 0.26, wood, 0, back, -2.5);
+  const ang = Math.atan2(back - front, 5.1), run = 6.3 / Math.cos(ang);
+  for (let i = 0; i < 10; i++) addBox(g, 0.75, 0.16, run, [0xb87a48, 0xc8885a, 0xa86c40][i % 3], -3.4 + i * 0.755, (front + back) / 2 + 0.2, 0.05, ang);
+}
+function hebios(g, col) {   // torii, barrier, banners, palisade
+  const lacq = 0xb4553a, dark = 0x2a221e, top = 0.53, gz = -3.4;
+  for (const sx of [-1, 1]) { addCyl(g, 0.2, 0.24, 5, lacq, sx * 2.5, top, gz); addCyl(g, 0.3, 0.3, 0.35, dark, sx * 2.5, top, gz); }
+  addBox(g, 5.9, 0.28, 0.32, lacq, 0, top + 3.75, gz); addBox(g, 7.4, 0.34, 0.55, dark, 0, top + 5.05, gz); addBox(g, 6.8, 0.22, 0.44, lacq, 0, top + 4.78, gz);
+  for (const sx of [-1, 1]) addBox(g, 1.0, 0.3, 0.55, dark, sx * 3.85, top + 5.18, gz, 0, sx * 0.25);
+  const bar = new THREE.Mesh(new THREE.PlaneGeometry(4.6, 3.6), new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.35, side: THREE.DoubleSide, depthWrite: false })); bar.position.set(0, top + 1.85, gz); g.add(bar);
+  for (const [x, z] of [[-4.6, -2.6], [-4.9, 0.2], [-4.6, 3.0], [4.6, -2.6], [4.9, 0.2], [4.6, 3.0]]) { addCyl(g, 0.06, 0.07, 5.4, dark, x, 0, z, 6); const f = new THREE.Mesh(new THREE.PlaneGeometry(1, 2.5), new THREE.MeshLambertMaterial({ color: col, side: THREE.DoubleSide })); f.position.set(x + (x < 0 ? -0.55 : 0.55), 3.78, z); g.add(f); }
+  for (let i = 0; i < 34; i++) { const a = Math.PI * (0.08 + 0.84 * i / 33), x = Math.cos(a) * 9.66, z = -Math.sin(a) * 8.4 - 0.5, h = 3.2 + ((i * 37) % 7) / 10; addCyl(g, 0.24, 0.26, h, 0xa86a48, x, 0, z, 8);
+    const tip = new THREE.Mesh(new THREE.ConeGeometry(0.25, 0.7, 8), LAMB(0xa86a48)); tip.position.set(x, h + 0.35, z); g.add(tip); }
+}
+function moddedModel(o) {
+  const key = o.mod || MODDED_BY_NAME[o.prefab]; const d = MODDED[key]; if (!d) return null;
+  const g = new THREE.Group(), col = new THREE.Color(key === 'enchanting_station' ? '#5ab4ff' : shrineCol(o));
+  for (const p of (typeof d.parts === 'function' ? d.parts() : d.parts)) moddedPart(g, p);
+  d.extra(g, col);
+  g.rotation.y = THREE.MathUtils.degToRad(o.yaw || 0);
+  return g;
+}
 function modelFor(o) {
+  if (o.kind === 'modded' || MODDED_BY_NAME[o.prefab]) { if (!CAT && !PIDX) return null; return moddedModel(o); }
   if (o.kind === 'scenery') { const m = sceneryModel(o); if (!m) return null; const g = new THREE.Group(); g.add(m); return g; }
   if (!CAT) return null;
   const g = new THREE.Group();
@@ -1107,7 +1200,12 @@ function placeObject(p) {
   const o = { id: uid++, prefab: pl.prefab, hash: pl.hash, x: +p.x.toFixed(2), z: +p.z.toFixed(2), y: +p.y.toFixed(2), ground: true, dy: 0, yaw: 0, scale: 1 };
   if (pl.kind === 'scenery') Object.assign(o, { kind: 'scenery', type: pl.type, baseRot: [0, 0, 0, 1], baseScale: [1, 1, 1] }), delete o.hash;
   if (pl.string) o.string = pl.string;
-  if (isSpawner(o.prefab) && o.kind !== 'scenery') Object.assign(o, { creature: '', max: 3, respawnMinutes: 10 });
+  if (pl.kind === 'modded') {
+    delete o.hash; Object.assign(o, { kind: 'modded', mod: pl.mod });
+    if (MODDED[pl.mod].type === 'shrine') Object.assign(o, { shrine: 'vitality', link: 0 });
+    if (MODDED[pl.mod].one) { const old = objects.find(q => q.kind === 'modded' && q.mod === pl.mod); if (old) { removeObj(old.id); setStatus('Moved the enchanting station (there is only one).', 'ok'); } }
+  }
+  if (isSpawner(o.prefab) && o.kind !== 'scenery' && o.kind !== 'modded') Object.assign(o, { creature: '', max: 3, respawnMinutes: 10 });
   objects.push(o); pushUndo({ type: 'add', obj: o });
   state.sel = o.id;
   if (pl.string) state.place = null;
@@ -1170,8 +1268,18 @@ function thumbFor(name) {
   else { img.dataset.prefab = name; thumbObserver.observe(img); }
   return img;
 }
+function moddedPending(key) {
+  const d = MODDED[key]; if (!d) return false;
+  for (const p of (typeof d.parts === 'function' ? d.parts() : d.parts)) {
+    const n = p[0];
+    if (PIDX && PIDX[n]) { const e = prefabGLB(n); if (e.state === 'loading') return true; }
+    else if (CAT && CAT.parts[n] && CAT.parts[n].mesh && CAT.parts[n].mesh.chunk != null && MCHUNKS[CAT.parts[n].mesh.chunk] === undefined) { loadMChunk(CAT.parts[n].mesh.chunk); return true; }
+  }
+  return false;
+}
 function drawThumb(name) {
   let m = null;
+  if (MODDED_BY_NAME[name]) { if (!CAT || moddedPending(MODDED_BY_NAME[name])) return 'later'; return frameThumb(moddedModel({ prefab: name, yaw: 0 })); }
   if (name.startsWith('sc:')) {
     const t = SC && SC.types[name.slice(3)]; if (!t) return null;
     const e = sceneryGLB(name.slice(3), t.file);
@@ -1273,6 +1381,7 @@ function renderPrefabs() {
   const box = $('prefabList'); box.textContent = '';
   if (state.kind !== 'scenery') $('prefabSearch').placeholder = 'Search 1,334 things';
   if (state.kind === 'scenery' && SC) { renderSceneryTypes(box); return; }
+  if (state.kind === 'modded') { renderModded(box); return; }
   const q = $('prefabSearch').value.trim().toLowerCase().replace(/\s+/g, '_');
   const names = Object.keys(PREFABS).filter(n => prefabMatches(n) && (!q || n.toLowerCase().includes(q))).sort();
   for (const n of names.slice(0, 300)) {
@@ -1287,6 +1396,21 @@ function renderPrefabs() {
   updatePreview();
   if (!names.length) { const p = document.createElement('div'); p.className = 'note'; p.textContent = 'Nothing matches.'; box.append(p); }
   else if (names.length > 300) { const p = document.createElement('div'); p.className = 'note'; p.textContent = `Showing 300 of ${names.length}. Search to narrow it down.`; box.append(p); }
+}
+function renderModded(box) {
+  for (const [k, d] of Object.entries(MODDED)) {
+    const r = document.createElement('div'); r.className = 'row' + (state.place && state.place.mod === k ? ' sel' : ''); r.tabIndex = 0;
+    const dot = document.createElement('span'); dot.className = 'dot item';
+    const t = document.createElement('span'); t.className = 'nm'; t.textContent = d.name;
+    r.append(thumbFor(d.name), t, dot);
+    const pick = () => { state.place = state.place && state.place.mod === k ? null : { kind: 'modded', mod: k, prefab: d.name }; setTool('select', true); renderPrefabs(); updateHint(); };
+    r.onclick = pick; r.onkeydown = e => { if (e.key === 'Enter') pick(); };
+    box.append(r);
+  }
+  updatePreview();
+  const p = document.createElement('div'); p.className = 'note';
+  p.textContent = 'Built in game by the Tales Untold mod (players need it). Put the saved map file in the server\'s UserData folder as TalesUntold_Map.wfmap.json; the server builds these from its "modded" list.';
+  box.append(p);
 }
 $('prefabSearch').oninput = renderPrefabs;
 document.querySelectorAll('#kindChips button').forEach(b => b.onclick = () => {
@@ -1318,7 +1442,7 @@ function renderSide() {
     return;
   }
   const h = document.createElement('h2'); h.textContent = pretty(o.prefab); side.append(h);
-  const meta = document.createElement('div'); meta.className = 'note mono'; meta.textContent = o.kind === 'scenery' ? 'map piece' + (o.from ? ' · moved from its place on the map' : ' · new copy') : `prefab ${o.hash}` + (o.string ? ' · custom String Forge item' : ''); side.append(meta);
+  const meta = document.createElement('div'); meta.className = 'note mono'; meta.textContent = o.kind === 'modded' ? 'modded · built by Tales Untold' : o.kind === 'scenery' ? 'map piece' + (o.from ? ' · moved from its place on the map' : ' · new copy') : `prefab ${o.hash}` + (o.string ? ' · custom String Forge item' : ''); side.append(meta);
   const before = JSON.stringify(o);
   const commit = () => { pushUndo({ type: 'edit', id: o.id, before, after: JSON.stringify(o) }); };
   let dirty = false;
@@ -1326,8 +1450,31 @@ function renderSide() {
   const grid = document.createElement('div'); grid.className = 'xyz';
   const lab = t => { const s = document.createElement('span'); s.className = 'label'; s.textContent = t; return s; };
   grid.append(lab('Position'), num(o.x, v => { o.x = v; touch(); }), num(+objY(o).toFixed(2), v => { if (o.ground) o.dy = +(v - heightAt(H, o.x, o.z)).toFixed(2); else o.y = v; touch(); }), num(o.z, v => { o.z = v; touch(); }));
-  grid.append(lab('Turn (°)'), num(o.yaw, v => { o.yaw = v; touch(); }, 5), lab('Size'), num(o.scale, v => { o.scale = Math.max(0.05, v); touch(); }, 0.1));
+  grid.append(lab('Turn (°)'), num(o.yaw, v => { o.yaw = v; touch(); }, 5));
+  if (o.kind !== 'modded') grid.append(lab('Size'), num(o.scale, v => { o.scale = Math.max(0.05, v); touch(); }, 0.1));
   side.append(grid);
+  if (o.kind === 'modded') {
+    const d = MODDED[o.mod];
+    const n = document.createElement('p'); n.className = 'note'; n.textContent = d.note; side.append(n);
+    if (d.type === 'shrine') {
+      const f = document.createElement('div'); f.className = 'field';
+      const l1 = document.createElement('label'); l1.className = 'note'; l1.htmlFor = 'shrineSel'; l1.textContent = 'Shrine (its colour)';
+      const sel = document.createElement('select'); sel.id = 'shrineSel';
+      for (const [k, nm] of SHRINES) { const op = document.createElement('option'); op.value = k; op.textContent = 'Shrine of ' + nm; sel.append(op); }
+      sel.value = o.shrine || 'vitality'; sel.onchange = () => { o.shrine = sel.value; touch(); };
+      f.append(l1, sel); side.append(f);
+      const g3 = document.createElement('div'); g3.className = 'xyz';
+      g3.append(lab('Link number'), num(o.link ?? 0, v => { o.link = Math.max(0, Math.min(40, Math.round(v))); touch(); }, 1));
+      side.append(g3);
+      const same = objects.filter(q => q !== o && q.kind === 'modded' && MODDED[q.mod].type === 'shrine' && (q.link ?? 0) === (o.link ?? 0) && (o.link ?? 0) > 0);
+      const n2 = document.createElement('p'); n2.className = 'note';
+      n2.textContent = (o.link ?? 0) === 0 ? 'Link 0: it takes you down to its own dungeon, a ruins hall 120 m under it (a rune ring by the blessing stone brings you back up). Give two shrines the same number 1-40 to link them to each other instead.'
+        : same.length === 0 ? `No other shrine has link ${o.link ?? 0} yet: place another one with the same number to connect them.`
+        : same.length === 1 ? `Teleports to the ${pretty(same[0].prefab)} at ${same[0].x.toFixed(0)}, ${same[0].z.toFixed(0)} (and back).`
+        : `${same.length} other shrines share link ${o.link ?? 0}: each one sends you to the next in turn.`;
+      side.append(n2);
+    }
+  }
   const c = document.createElement('label'); c.className = 'check';
   const cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = !!o.ground;
   cb.onchange = () => { if (cb.checked) { o.dy = +(objY(o) - heightAt(H, o.x, o.z)).toFixed(2); o.ground = true; } else { o.y = +objY(o).toFixed(2); o.ground = false; } touch(); };
@@ -1349,7 +1496,7 @@ function renderSide() {
   }
   const bar = document.createElement('div'); bar.className = 'inline';
   const back = document.createElement('button'); back.textContent = 'Done'; back.onclick = () => { state.sel = null; rebuildMarkers(); renderSide(); };
-  const dup = document.createElement('button'); dup.textContent = 'Duplicate'; dup.onclick = () => { const n = { ...o, id: uid++, x: o.x + 4, z: o.z + 4 }; objects.push(n); pushUndo({ type: 'add', obj: n }); selectObj(n.id); afterChange(); };
+  const dup = document.createElement('button'); dup.textContent = 'Duplicate'; if (o.kind === 'modded' && MODDED[o.mod].one) dup.disabled = true; dup.onclick = () => { const n = { ...o, id: uid++, x: o.x + 4, z: o.z + 4 }; objects.push(n); pushUndo({ type: 'add', obj: n }); selectObj(n.id); afterChange(); };
   const rm = document.createElement('button'); rm.className = 'danger'; rm.textContent = 'Remove'; rm.onclick = () => removeObj(o.id);
   bar.append(back, dup, rm); side.append(bar);
 }
@@ -1425,7 +1572,12 @@ function mapFile() {
       if (o.from) r.from = o.from;                  // the piece it replaces (also listed in "remove")
       return r;
     }),
-    objects: objects.filter(o => o.kind !== 'scenery').map(o => {
+    modded: objects.filter(o => o.kind === 'modded').map(o => {
+      const d = MODDED[o.mod]; const r = { type: d.type, pos: [o.x, +objY(o).toFixed(2), o.z], ground: !!o.ground, dy: o.dy || 0, yaw: o.yaw || 0 };
+      if (d.type === 'shrine') { const i = Math.max(0, SHRINES.findIndex(s => s[0] === o.shrine)); Object.assign(r, { tier: d.tier, shrine: SHRINES[i][0], colour: i, link: o.link ?? 0 }); }
+      return r;
+    }),
+    objects: objects.filter(o => o.kind !== 'scenery' && o.kind !== 'modded').map(o => {
       const r = { prefab: o.prefab, hash: o.hash, pos: [o.x, +objY(o).toFixed(2), o.z], ground: !!o.ground, dy: o.dy || 0, yaw: o.yaw || 0, scale: o.scale ?? 1 };
       if (o.string) r.string = o.string;
       if (isSpawner(o.prefab)) Object.assign(r, { creature: o.creature || '', max: o.max ?? 3, respawnMinutes: o.respawnMinutes ?? 10 });
@@ -1448,6 +1600,11 @@ function loadMap(m) {
   objects = (m.objects || []).map(o => ({ id: uid++, prefab: o.prefab, hash: o.hash, x: o.pos[0], y: o.pos[1], z: o.pos[2], ground: !!o.ground, dy: o.dy || 0, yaw: o.yaw || 0, scale: o.scale ?? 1,
     ...(o.string ? { string: o.string } : {}), ...(o.creature != null ? { creature: o.creature, max: o.max, respawnMinutes: o.respawnMinutes } : {}) }));
   objects.push(...sceneryObjs);
+  for (const m2 of m.modded || []) {
+    const key = m2.type === 'shrine' ? 'shrine' + (m2.tier || 1) : m2.type; if (!MODDED[key]) continue;
+    objects.push({ id: uid++, kind: 'modded', mod: key, prefab: MODDED[key].name, x: m2.pos[0], y: m2.pos[1], z: m2.pos[2], ground: !!m2.ground, dy: m2.dy || 0, yaw: m2.yaw || 0, scale: 1,
+      ...(m2.type === 'shrine' ? { shrine: m2.shrine || SHRINES[m2.colour || 0][0], link: m2.link ?? 0 } : {}) });
+  }
   dungeons = Array.isArray(m.dungeons) ? m.dungeons : null;
   $('mapName').value = m.name || ''; $('mapUrl').value = m.url || '';
   undoStack = []; redoStack = []; syncUndo(); state.sel = null;
