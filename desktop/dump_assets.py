@@ -17,8 +17,8 @@ import build_cache as bc
 import find_models as fm
 
 FIND = next((a.split("=", 1)[1] for a in sys.argv[1:] if a.startswith("--find=")), r"mould|mold")
-# "chain,rope,joint" = any of them (commas, because PowerShell/cmd treat "|" as a pipe)
-FIND = "|".join(x.strip() for x in FIND.split(",") if x.strip()) or r"mould|mold"
+# "chain+rope+joint" = any of them ("+" because PowerShell/cmd treat "|" as a pipe, and cmd splits arguments at commas)
+FIND = "|".join(x.strip() for x in re.split(r"[,+]", FIND) if x.strip()) or r"mould|mold"
 PAT = re.compile(FIND, re.I)
 TAG = re.sub(r"[^A-Za-z0-9]+", "_", FIND).strip("_")[:40] or "dump"
 OUT = os.path.join(bc.CACHE, "dump", TAG)
