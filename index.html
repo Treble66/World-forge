@@ -170,6 +170,7 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
     <div class="stagebar">
       <button class="chip" id="townBtn">Go to town</button>
       <button class="chip" id="wholeBtn">Whole map</button>
+      <button class="chip" id="seaBtn" aria-pressed="false">Sea</button>
       <button class="chip" id="topBtn">Top-down</button>
       <button class="chip" id="gridBtn" aria-pressed="false">Chunk grid</button>
       <button class="chip" id="diffBtn" aria-pressed="false">Show changes</button>
@@ -921,6 +922,7 @@ $('placeStringBtn').onclick = () => {
 function num(v, on, step = 'any') { const i = document.createElement('input'); i.type = 'number'; i.step = step; i.value = String(v); i.oninput = () => { const x = Number(i.value); if (i.value !== '' && Number.isFinite(x)) on(x); }; return i; }
 function renderSide() {
   const side = $('side'); side.textContent = '';
+  if (SEA.panel) { renderSeaSide(side); return; }
   const o = objects.find(q => q.id === state.sel);
   if (!o) {
     const h = document.createElement('h2'); h.textContent = 'Placed things'; side.append(h);
@@ -1029,6 +1031,38 @@ function updateHint() {
 document.querySelectorAll('.tool').forEach(b => b.onclick = () => setTool(b.dataset.tool));
 const sync = () => { state.radius = +$('radius').value; state.strength = +$('strength').value; $('radiusOut').textContent = state.radius + ' m'; $('strengthOut').textContent = state.strength + '%'; };
 $('radius').oninput = sync; $('strength').oninput = sync; sync();
+// ---- the sea: one water level around (and inside) the whole map, for beaches, lakes below it and islands
+const SEA = { level: null, mesh: null, panel: false };
+function seaMesh() {
+  if (SEA.mesh) world.remove(SEA.mesh);
+  SEA.mesh = null;
+  if (SEA.level == null) return;
+  const g = new THREE.PlaneGeometry(24000, 24000, 1, 1); g.rotateX(-Math.PI / 2);
+  const m = new THREE.Mesh(g, new THREE.MeshPhongMaterial({ color: 0x2a6f8f, specular: 0x7aa8c0, shininess: 60, transparent: true, opacity: 0.78, side: THREE.DoubleSide, depthWrite: true }));
+  m.position.set(0, SEA.level, 0); m.renderOrder = 2; world.add(m); SEA.mesh = m;
+}
+function setSea(level) { SEA.level = level == null ? null : Math.max(0, Math.min(HMAX, +level)); seaMesh(); $('seaBtn').setAttribute('aria-pressed', String(SEA.level != null)); afterChange(); }
+$('seaBtn').onclick = () => { SEA.panel = !SEA.panel; if (SEA.panel && SEA.level == null) setSea(30); if (SEA.panel) $('wholeBtn').click(); renderSide(); };
+function renderSeaSide(side) {
+  const h = document.createElement('h2'); h.textContent = 'Sea'; side.append(h);
+  const n = document.createElement('div'); n.className = 'note';
+  n.textContent = 'Water at one height all round the map: the land drops away at the edges, so a sea a few metres up makes a coast. Lower ground below the sea level with the brushes to make bays, beaches and lakes; raise it above for islands. Paint sand along the waterline for beaches.';
+  side.append(n);
+  const f = document.createElement('div'); f.className = 'field';
+  const l = document.createElement('label'); l.className = 'label'; l.htmlFor = 'seaLevel'; l.textContent = 'Sea level (m)';
+  const inp = document.createElement('input'); inp.type = 'number'; inp.id = 'seaLevel'; inp.step = '0.5'; inp.min = '0'; inp.max = String(HMAX); inp.value = SEA.level ?? 30;
+  const sl = document.createElement('input'); sl.type = 'range'; sl.min = '0'; sl.max = '200'; sl.step = '0.5'; sl.value = SEA.level ?? 30;
+  inp.oninput = () => { if (inp.value !== '') { setSea(+inp.value); sl.value = inp.value; } };
+  sl.oninput = () => { setSea(+sl.value); inp.value = sl.value; };
+  f.append(l, inp, sl); side.append(f);
+  const tip = document.createElement('div'); tip.className = 'note';
+  tip.textContent = 'Town is about 129 m up. The flat land round the middle sits well above the sea; the drop to 0 m at the map edges is where the coast forms.';
+  side.append(tip);
+  const bar = document.createElement('div'); bar.className = 'inline';
+  const rm = document.createElement('button'); rm.className = 'danger'; rm.textContent = 'No sea'; rm.onclick = () => { setSea(null); SEA.panel = false; renderSide(); };
+  const done = document.createElement('button'); done.textContent = 'Done'; done.onclick = () => { SEA.panel = false; renderSide(); };
+  bar.append(done, rm); side.append(bar);
+}
 $('townBtn').onclick = () => goTo(...TOWN);
 $('wholeBtn').onclick = () => { controls.target.set(0, 150, 0); camera.position.set(0, 3600, 2600); };
 $('topBtn').onclick = () => { const t = controls.target; camera.position.set(t.x, t.y + Math.max(300, camera.position.distanceTo(t)), t.z + 0.01); };
@@ -1041,7 +1075,7 @@ function mapFile() {
     format: 'worldforge-map', version: 1,
     name: $('mapName').value.trim() || 'Untitled map', url: $('mapUrl').value.trim(),
     terrain: { base: 'MasterTerrainData', origin: [ORIGIN, ORIGIN], size: 4096, heightMax: HMAX,
-      strokes: strokes.map(s => ({ op: s.op, r: s.r, s: s.s, k: s.k, t: s.t, pts: s.pts })) },
+      strokes: strokes.map(s => ({ op: s.op, r: s.r, s: s.s, k: s.k, t: s.t, pts: s.pts })), ...(SEA.level != null ? { sea: { level: SEA.level } } : {}) },
     modded: objects.filter(o => o.kind === 'modded').map(o => {
       const d = MODDED[o.mod]; const r = { type: d.type, pos: [o.x, +objY(o).toFixed(2), o.z], ground: !!o.ground, dy: o.dy || 0, yaw: o.yaw || 0 };
       if (d.type === 'shrine') { const i = Math.max(0, SHRINES.findIndex(s => s[0] === o.shrine)); Object.assign(r, { tier: d.tier, shrine: SHRINES[i][0], colour: i, link: o.link ?? 0 }); }
@@ -1057,6 +1091,7 @@ function mapFile() {
 }
 function loadMap(m) {
   if (!m || m.format !== 'worldforge-map') throw new Error('This isn’t a WorldForge map file.');
+  setSea(m.terrain?.sea && m.terrain.sea.level != null ? m.terrain.sea.level : null);
   strokes = (m.terrain?.strokes || []).map(s => ({ op: s.op, r: +s.r, s: +s.s, k: +s.k, t: +s.t, pts: (s.pts || []).map(p => [+p[0], +p[1]]) }));
   objects = (m.objects || []).map(o => ({ id: uid++, prefab: o.prefab, hash: o.hash, x: o.pos[0], y: o.pos[1], z: o.pos[2], ground: !!o.ground, dy: o.dy || 0, yaw: o.yaw || 0, scale: o.scale ?? 1,
     ...(o.string ? { string: o.string } : {}), ...(o.creature != null ? { creature: o.creature, max: o.max, respawnMinutes: o.respawnMinutes } : {}) }));
@@ -1108,7 +1143,7 @@ function afterChange() {
   const sp = objects.filter(o => isSpawner(o.prefab)).length;
   const size = JSON.stringify(mapFile()).length;
   $('stats').innerHTML = '';
-  for (const [k, v] of [['Brush strokes', strokes.length], ['Brush dabs', dabs], ['Spawners', sp], ['Other things', objects.length - sp], ['File size', size > 1e6 ? (size / 1e6).toFixed(1) + ' MB' : Math.ceil(size / 1024) + ' KB']]) {
+  for (const [k, v] of [['Sea level', SEA.level == null ? 'none' : SEA.level + ' m'], ['Brush strokes', strokes.length], ['Brush dabs', dabs], ['Spawners', sp], ['Other things', objects.length - sp], ['File size', size > 1e6 ? (size / 1e6).toFixed(1) + ' MB' : Math.ceil(size / 1024) + ' KB']]) {
     const s = document.createElement('span'); const b = document.createElement('b'); b.textContent = v; s.append(k + ' ', b); $('stats').append(s);
   }
   try { localStorage.setItem('worldforge.draft', JSON.stringify(mapFile())); } catch {}
