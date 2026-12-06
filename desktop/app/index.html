@@ -915,6 +915,13 @@ const MODDED = {
       ['Ceiling_Lantern_Lit', -1.5, 4.15, -3.15, 0, 1.25, 'tall', 'top'], ['Ceiling_Lantern_Lit', 1.5, 4.15, -3.15, 0, 1.25, 'tall', 'top'],
       ['MRK_Smelter_Gem_Pedestal_2', 0, 0.53, 0.4, 0, 0.85, '', 'bottom']],
     extra: (g, col) => { hebios(g, col); runeRing(g, 0, 0.56, 0.4, 1.8, col); column(g, 0, 5.7, -3.4, 0.9, col); } },
+  crucible: { name: 'Crucible', type: 'crucible',
+    note: 'A Crucible (Tales Untold): drop two different kinds of ore in it and it melts them into ingots of their alloy, 3 ore pieces to an ingot (30 s). Place as many as you like. Taking one off the map leaves any already in the world (break it in game).',
+    parts: [['Cauldron_Medium', 0, 0, 0, 0, 1, '', 'bottom']],
+    extra: g => {   // molten metal in the pot
+      g.updateMatrixWorld(true); const b = new THREE.Box3().setFromObject(g); const top = b.isEmpty() ? 0.6 : b.min.y + (b.max.y - b.min.y) * 0.8;
+      const r = b.isEmpty() ? 0.3 : Math.min(b.max.x - b.min.x, b.max.z - b.min.z) * 0.35;
+      const m = new THREE.Mesh(new THREE.CircleGeometry(r, 24), new THREE.MeshBasicMaterial({ color: 0xff7a1a })); m.rotation.x = -Math.PI / 2; m.position.set(0, top, 0); g.add(m); } },
 };
 const MODDED_BY_NAME = Object.fromEntries(Object.entries(MODDED).map(([k, d]) => [d.name, k]));
 const shrineCol = o => (SHRINES.find(s => s[0] === o.shrine) || SHRINES[0])[2];
@@ -960,7 +967,7 @@ function hebios(g, col) {   // torii, barrier, banners, palisade
 }
 function moddedModel(o) {
   const key = o.mod || MODDED_BY_NAME[o.prefab]; const d = MODDED[key]; if (!d) return null;
-  const g = new THREE.Group(), col = new THREE.Color(key === 'enchanting_station' ? '#5ab4ff' : shrineCol(o));
+  const g = new THREE.Group(), col = new THREE.Color(key === 'enchanting_station' ? '#5ab4ff' : key === 'crucible' ? '#ff7a1a' : shrineCol(o));
   for (const p of (typeof d.parts === 'function' ? d.parts() : d.parts)) moddedPart(g, p);
   d.extra(g, col);
   g.rotation.y = THREE.MathUtils.degToRad(o.yaw || 0);
