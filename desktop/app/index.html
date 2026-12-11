@@ -1558,6 +1558,33 @@ function seaMesh() {
   const m = new THREE.Mesh(g, new THREE.MeshPhongMaterial({ color: 0x2a6f8f, specular: 0x7aa8c0, shininess: 60, transparent: true, opacity: 0.78, side: THREE.DoubleSide, depthWrite: true }));
   m.position.set(0, SEA.level, 0); m.renderOrder = 2; world.add(m); SEA.mesh = m;
 }
+// ---- water bodies from the map file ("water": ponds, rivers, lava pools, the ocean): drawn as the game will show them, kept through a save
+let mapWater = null; const waterGroup = new THREE.Group(); world.add(waterGroup);
+const WATER_MAT = { water: new THREE.MeshPhongMaterial({ color: 0x2f7fa0, specular: 0x9cc4d8, shininess: 70, transparent: true, opacity: 0.8, side: THREE.DoubleSide }),
+                    lava: new THREE.MeshBasicMaterial({ color: 0xff6a1a, side: THREE.DoubleSide }) };
+function drawWater() {
+  for (const c of [...waterGroup.children]) { waterGroup.remove(c); c.geometry.dispose(); }
+  for (const b of mapWater || []) {
+    const P = [], I = [];
+    if (Array.isArray(b.path) && b.path.length > 1) {
+      b.path.forEach((p, i) => {
+        const a = b.path[Math.max(0, i - 1)], c = b.path[Math.min(b.path.length - 1, i + 1)];
+        const dx = c[0] - a[0], dz = c[2] - a[2], l = Math.hypot(dx, dz) || 1, nx = -dz / l, nz = dx / l, h = p[3] / 2;
+        P.push(p[0] + nx * h, p[1], p[2] + nz * h, p[0] - nx * h, p[1], p[2] - nz * h);
+        if (i) { const k = i * 2; I.push(k - 2, k - 1, k, k - 1, k + 1, k); }
+      });
+    } else if (Array.isArray(b.shape) && b.shape.length > 2) {
+      const n = b.shape.length, cx = b.shape.reduce((t, s) => t + s[0], 0) / n, cz = b.shape.reduce((t, s) => t + s[1], 0) / n;
+      P.push(cx, b.level, cz); for (const s of b.shape) P.push(s[0], b.level, s[1]);
+      for (let i = 0; i < n; i++) I.push(0, 1 + i, 1 + (i + 1) % n);
+    } else if (Array.isArray(b.rect) && b.rect.length === 4) {
+      if (SEA.level != null && Math.abs(SEA.level - b.level) < 0.01) continue;      // the map's sea is drawn already
+      const [x0, z0, x1, z1] = b.rect, y = b.level; P.push(x0, y, z0, x1, y, z0, x1, y, z1, x0, y, z1); I.push(0, 1, 2, 0, 2, 3);
+    } else continue;
+    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); g.setIndex(I); g.computeVertexNormals();
+    const m = new THREE.Mesh(g, b.kind === 'lava' ? WATER_MAT.lava : WATER_MAT.water); m.renderOrder = 3; m.userData.water = b.name || ''; waterGroup.add(m);
+  }
+}
 function setSea(level) { SEA.level = level == null ? null : Math.max(0, Math.min(HMAX, +level)); seaMesh(); $('seaBtn').setAttribute('aria-pressed', String(SEA.level != null)); afterChange(); }
 $('seaBtn').onclick = () => { SEA.panel = !SEA.panel; if (SEA.panel && SEA.level == null) setSea(30); if (SEA.panel) $('wholeBtn').click(); renderSide(); };
 function renderSeaSide(side) {
@@ -1623,6 +1650,7 @@ function mapFile() {
       if (isSpawner(o.prefab)) Object.assign(r, { creature: o.creature || '', max: o.max ?? 3, respawnMinutes: o.respawnMinutes ?? 10 });
       return r;
     }),
+    ...(mapWater ? { water: mapWater } : {}),
     ...(mapNotes ? { notes: mapNotes } : {}),
     ...(dungeons ? { dungeons } : {}),
   };
@@ -1631,6 +1659,7 @@ let mapNotes = null;
 function loadMap(m) {
   if (!m || m.format !== 'worldforge-map') throw new Error('This isn’t a WorldForge map file.');
   mapNotes = m.notes || null;
+  mapWater = Array.isArray(m.water) ? m.water : null;
   for (const e of [...exts.values()]) removeExt(e.ex, e.ez);
   for (const t of m.terrain?.extend?.tiles || []) addExt(+t.x, +t.z, +t.height, t.heights, +t.hstep || 2, t.paint);
   setSea(m.terrain?.sea && m.terrain.sea.level != null ? m.terrain.sea.level : null);
@@ -1652,7 +1681,7 @@ function loadMap(m) {
   dungeons = Array.isArray(m.dungeons) ? m.dungeons : null;
   $('mapName').value = m.name || ''; $('mapUrl').value = m.url || '';
   undoStack = []; redoStack = []; syncUndo(); state.sel = null;
-  replayAll(); replayPaint(); drawExpand(); rebuildMarkers(); renderSide(); afterChange();
+  replayAll(); replayPaint(); drawExpand(); drawWater(); rebuildMarkers(); renderSide(); afterChange();
 }
 const fileName = () => (($('mapName').value.trim() || 'map').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'map') + '.wfmap.json';
 $('saveBtn').onclick = async () => {
