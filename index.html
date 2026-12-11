@@ -598,6 +598,10 @@ function modelFor(o) {
     try {
       const p = ATT.decode(o.string);
       assemble(p, new THREE.Matrix4().makeRotationFromQuaternion(new THREE.Quaternion(...p.rotation).normalize()), g, true);
+      if (!g.children.length && CAT.parts[o.prefab]) {   // a building piece (not a String Forge part): its model, turned and sized as the string says
+        const m = partMesh(o.prefab);
+        if (m) { m.quaternion.multiply(new THREE.Quaternion(...p.rotation).normalize()); m.scale.multiplyScalar(p.scale || 1); g.add(m); }
+      }
     } catch {}
   } else if (CAT.parts[o.prefab]) {
     const m = partMesh(o.prefab); if (m) g.add(m);
@@ -1084,17 +1088,21 @@ function mapFile() {
     objects: objects.filter(o => o.kind !== 'modded').map(o => {
       const r = { prefab: o.prefab, hash: o.hash, pos: [o.x, +objY(o).toFixed(2), o.z], ground: !!o.ground, dy: o.dy || 0, yaw: o.yaw || 0, scale: o.scale ?? 1 };
       if (o.string) r.string = o.string;
+      if (o.group) r.group = o.group;
       if (isSpawner(o.prefab)) Object.assign(r, { creature: o.creature || '', max: o.max ?? 3, respawnMinutes: o.respawnMinutes ?? 10 });
       return r;
     }),
+    ...(mapNotes ? { notes: mapNotes } : {}),
   };
 }
+let mapNotes = null;
 function loadMap(m) {
   if (!m || m.format !== 'worldforge-map') throw new Error('This isn’t a WorldForge map file.');
+  mapNotes = m.notes || null;
   setSea(m.terrain?.sea && m.terrain.sea.level != null ? m.terrain.sea.level : null);
   strokes = (m.terrain?.strokes || []).map(s => ({ op: s.op, r: +s.r, s: +s.s, k: +s.k, t: +s.t, pts: (s.pts || []).map(p => [+p[0], +p[1]]) }));
   objects = (m.objects || []).map(o => ({ id: uid++, prefab: o.prefab, hash: o.hash, x: o.pos[0], y: o.pos[1], z: o.pos[2], ground: !!o.ground, dy: o.dy || 0, yaw: o.yaw || 0, scale: o.scale ?? 1,
-    ...(o.string ? { string: o.string } : {}), ...(o.creature != null ? { creature: o.creature, max: o.max, respawnMinutes: o.respawnMinutes } : {}) }));
+    ...(o.string ? { string: o.string } : {}), ...(o.group ? { group: o.group } : {}), ...(o.creature != null ? { creature: o.creature, max: o.max, respawnMinutes: o.respawnMinutes } : {}) }));
   for (const m2 of m.modded || []) {
     const key = m2.type === 'shrine' ? 'shrine' + (m2.tier || 1) : m2.type; if (!MODDED[key]) continue;
     objects.push({ id: uid++, kind: 'modded', mod: key, prefab: MODDED[key].name, x: m2.pos[0], y: m2.pos[1], z: m2.pos[2], ground: !!m2.ground, dy: m2.dy || 0, yaw: m2.yaw || 0, scale: 1,
