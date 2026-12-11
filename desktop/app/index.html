@@ -269,7 +269,7 @@ function gH(i, j) {             // height at grid point, or NaN where there is n
   const e = extAt(i, j); if (!e) return NaN;
   return e.h[(j - e.ez * EXT) * EXT + (i - e.ex * EXT)];
 }
-function gBase(i, j) { if (inMain(i, j)) return BASE[j * N + i]; const e = extAt(i, j); return e ? e.height : 0; }
+function gBase(i, j) { if (inMain(i, j)) return BASE[j * N + i]; const e = extAt(i, j); return e ? (e.base ? e.base[(j - e.ez * EXT) * EXT + (i - e.ex * EXT)] : e.height) : 0; }
 function gSet(i, j, v) {
   if (inMain(i, j)) { H[j * N + i] = v; return; }
   const e = extAt(i, j); if (e) e.h[(j - e.ez * EXT) * EXT + (i - e.ex * EXT)] = v;
@@ -1154,7 +1154,7 @@ function paintAt(p) {
 function pushUndo(a) { undoStack.push(a); redoStack = []; syncUndo(); }
 function syncUndo() { $('undoBtn').disabled = !undoStack.length; $('redoBtn').disabled = !redoStack.length; }
 function replayAll() {
-  H.set(BASE); for (const e of exts.values()) e.h.fill(e.height);
+  H.set(BASE); for (const e of exts.values()) { if (e.base) e.h.set(e.base); else e.h.fill(e.height); }
   for (const s of strokes) for (const [x, z] of s.pts) dab(H, N, SP, s.op, x, z, s.r, s.s, s.k, s.t);
   markAllDirty();
 }
@@ -1595,7 +1595,7 @@ function mapFile() {
     terrain: { base: 'MasterTerrainData', origin: [ORIGIN, ORIGIN], size: 4096, heightMax: HMAX,
       strokes: strokes.map(s => ({ op: s.op, r: s.r, s: s.s, k: s.k, t: s.t, pts: s.pts })),
       ...(SEA.level != null ? { sea: { level: SEA.level } } : {}),
-      extend: { tile: EXT, tiles: [...exts.values()].map(e => ({ x: e.ex, z: e.ez, height: e.height })) },
+      extend: { tile: EXT, tiles: [...exts.values()].map(e => ({ x: e.ex, z: e.ez, height: e.height, ...(e.b64 ? { heights: e.b64, hstep: e.hstep } : {}) })) },
       paint: { grid: PSP, source: PAINT_LAYERS[0] ? PAINT_LAYERS[0].source : 'generic',
         layers: PAINT_LAYERS.map(l => ({ id: l.id, name: l.name, index: l.index, color: l.color.map(v => +v.toFixed(3)) })),
         strokes: paintStrokes.map(s => ({ layer: s.layer, r: s.r, s: s.s, pts: s.pts })) } },
@@ -1632,7 +1632,7 @@ function loadMap(m) {
   if (!m || m.format !== 'worldforge-map') throw new Error('This isn’t a WorldForge map file.');
   mapNotes = m.notes || null;
   for (const e of [...exts.values()]) removeExt(e.ex, e.ez);
-  for (const t of m.terrain?.extend?.tiles || []) addExt(+t.x, +t.z, +t.height);
+  for (const t of m.terrain?.extend?.tiles || []) addExt(+t.x, +t.z, +t.height, t.heights, +t.hstep || 2);
   setSea(m.terrain?.sea && m.terrain.sea.level != null ? m.terrain.sea.level : null);
   strokes = (m.terrain?.strokes || []).map(s => ({ op: s.op, r: +s.r, s: +s.s, k: +s.k, t: +s.t, pts: (s.pts || []).map(p => [+p[0], +p[1]]) }));
   paintStrokes = (m.terrain?.paint?.strokes || []).map(s => ({ layer: String(s.layer), r: +s.r, s: +s.s, pts: (s.pts || []).map(p => [+p[0], +p[1]]) }));
@@ -1738,8 +1738,20 @@ function autoHeight(ex, ez) {
   if (!vals.length) return 100;
   vals.sort((p, q) => p - q); return +vals[Math.floor(vals.length / 2)].toFixed(1);
 }
-function addExt(ex, ez, height) {
+// a tile can carry its own ground: heights (base64, little-endian uint16 = 0..1000 m) every hstep metres, (EXT/hstep + 1)^2 of them
+function decodeTileHeights(b64, step) {
+  const bin = atob(b64), n = EXT / step + 1; if (bin.length < n * n * 2) return null;
+  const u = new Uint16Array(n * n); for (let k = 0; k < n * n; k++) u[k] = bin.charCodeAt(2 * k) | (bin.charCodeAt(2 * k + 1) << 8);
+  const out = new Float32Array(EXT * EXT);
+  for (let j = 0; j < EXT; j++) { const fz = j / step, z0 = Math.floor(fz), z1 = Math.min(z0 + 1, n - 1), tz = fz - z0;
+    for (let i = 0; i < EXT; i++) { const fx = i / step, x0 = Math.floor(fx), x1 = Math.min(x0 + 1, n - 1), tx = fx - x0;
+      const a = u[z0 * n + x0], b = u[z0 * n + x1], c = u[z1 * n + x0], d = u[z1 * n + x1];
+      out[j * EXT + i] = ((a * (1 - tx) + b * tx) * (1 - tz) + (c * (1 - tx) + d * tx) * tz) / 65535 * 1000; } }
+  return out;
+}
+function addExt(ex, ez, height, heights, hstep) {
   const e = { ex, ez, height, h: new Float32Array(EXT * EXT).fill(height) };
+  if (heights) { try { const b = decodeTileHeights(heights, hstep || 2); if (b) { e.base = b; e.b64 = heights; e.hstep = hstep || 2; e.h.set(b); } } catch {} }
   exts.set(extKey(ex, ez), e);
   for (let a = 0; a < EXT / T; a++) for (let b = 0; b < EXT / T; b++) addRenderTile(ex * (EXT / T) + a, ez * (EXT / T) + b);
   return e;
