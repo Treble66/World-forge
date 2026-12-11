@@ -1595,7 +1595,7 @@ function mapFile() {
     terrain: { base: 'MasterTerrainData', origin: [ORIGIN, ORIGIN], size: 4096, heightMax: HMAX,
       strokes: strokes.map(s => ({ op: s.op, r: s.r, s: s.s, k: s.k, t: s.t, pts: s.pts })),
       ...(SEA.level != null ? { sea: { level: SEA.level } } : {}),
-      extend: { tile: EXT, tiles: [...exts.values()].map(e => ({ x: e.ex, z: e.ez, height: e.height, ...(e.b64 ? { heights: e.b64, hstep: e.hstep } : {}) })) },
+      extend: { tile: EXT, tiles: [...exts.values()].map(e => ({ x: e.ex, z: e.ez, height: e.height, ...(e.b64 ? { heights: e.b64, hstep: e.hstep } : {}), ...(e.paint ? { paint: e.paint } : {}) })) },
       paint: { grid: PSP, source: PAINT_LAYERS[0] ? PAINT_LAYERS[0].source : 'generic',
         layers: PAINT_LAYERS.map(l => ({ id: l.id, name: l.name, index: l.index, color: l.color.map(v => +v.toFixed(3)) })),
         strokes: paintStrokes.map(s => ({ layer: s.layer, r: s.r, s: s.s, pts: s.pts })) } },
@@ -1632,7 +1632,7 @@ function loadMap(m) {
   if (!m || m.format !== 'worldforge-map') throw new Error('This isn’t a WorldForge map file.');
   mapNotes = m.notes || null;
   for (const e of [...exts.values()]) removeExt(e.ex, e.ez);
-  for (const t of m.terrain?.extend?.tiles || []) addExt(+t.x, +t.z, +t.height, t.heights, +t.hstep || 2);
+  for (const t of m.terrain?.extend?.tiles || []) addExt(+t.x, +t.z, +t.height, t.heights, +t.hstep || 2, t.paint);
   setSea(m.terrain?.sea && m.terrain.sea.level != null ? m.terrain.sea.level : null);
   strokes = (m.terrain?.strokes || []).map(s => ({ op: s.op, r: +s.r, s: +s.s, k: +s.k, t: +s.t, pts: (s.pts || []).map(p => [+p[0], +p[1]]) }));
   paintStrokes = (m.terrain?.paint?.strokes || []).map(s => ({ layer: String(s.layer), r: +s.r, s: +s.s, pts: (s.pts || []).map(p => [+p[0], +p[1]]) }));
@@ -1749,8 +1749,9 @@ function decodeTileHeights(b64, step) {
       out[j * EXT + i] = ((a * (1 - tx) + b * tx) * (1 - tz) + (c * (1 - tx) + d * tx) * tz) / 65535 * 1000; } }
   return out;
 }
-function addExt(ex, ez, height, heights, hstep) {
+function addExt(ex, ez, height, heights, hstep, paint) {
   const e = { ex, ez, height, h: new Float32Array(EXT * EXT).fill(height) };
+  if (paint) e.paint = paint;          // the tile's own ground paint for the game (kept as it is)
   if (heights) { try { const b = decodeTileHeights(heights, hstep || 2); if (b) { e.base = b; e.b64 = heights; e.hstep = hstep || 2; e.h.set(b); } } catch {} }
   exts.set(extKey(ex, ez), e);
   for (let a = 0; a < EXT / T; a++) for (let b = 0; b < EXT / T; b++) addRenderTile(ex * (EXT / T) + a, ez * (EXT / T) + b);
