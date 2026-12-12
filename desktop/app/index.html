@@ -430,7 +430,11 @@ function shade(out, k, h, ny, d, gi, gj) {
   if (TERR.useTex.value && h >= 6 && inMain(gi, gj)) {    // coloured per pixel in the shader: only shade slopes here
     const sl = 0.82 + 0.18 * Math.min(1, Math.max(0, (ny - 0.6) / 0.4)); out[k] = out[k + 1] = out[k + 2] = sl; return;
   }
-  if (GC && h >= 6 && inMain(gi, gj)) {     // the ground's real colours (from the game's own paint), a little darker on slopes
+  const ec = (gi != null && !inMain(gi, gj)) ? extColour(gi, gj) : null;
+  if (ec) {                                  // added land with its own paint (from the map file): its colour, darker on slopes
+    const sl = 0.82 + 0.18 * Math.min(1, Math.max(0, (ny - 0.6) / 0.4));
+    c = [ec[0] * sl, ec[1] * sl, ec[2] * sl];
+  } else if (GC && h >= 6 && inMain(gi, gj)) {     // the ground's real colours (from the game's own paint), a little darker on slopes
     const u = Math.min(GCW - 1, Math.max(0, Math.floor(gi / (N - 1) * GCW))), v = Math.min(GCW - 1, Math.max(0, Math.floor(gj / (N - 1) * GCW))), o = (v * GCW + u) * 4;
     const sl = 0.82 + 0.18 * Math.min(1, Math.max(0, (ny - 0.6) / 0.4));
     c = [GC[o] / 255 * sl, GC[o + 1] / 255 * sl, GC[o + 2] / 255 * sl];
@@ -1778,9 +1782,28 @@ function decodeTileHeights(b64, step) {
       out[j * EXT + i] = ((a * (1 - tx) + b * tx) * (1 - tz) + (c * (1 - tx) + d * tx) * tz) / 65535 * 1000; } }
   return out;
 }
+// an added tile's own paint: its macro image (2 m a pixel, top row = north) gives the colour WorldForge draws it with
+function extColour(gi, gj) {
+  const ex = Math.floor(gi / EXT), ez = Math.floor(gj / EXT), e = exts.get(extKey(ex, ez));
+  if (!e || !e.mac) return null;
+  const n = e.macN, u = Math.min(n - 1, Math.max(0, Math.floor((gi - ex * EXT) / EXT * n))), v = n - 1 - Math.min(n - 1, Math.max(0, Math.floor((gj - ez * EXT) / EXT * n)));
+  const o = (v * n + u) * 4; return [e.mac[o] / 255, e.mac[o + 1] / 255, e.mac[o + 2] / 255];
+}
+function loadExtPaint(e) {
+  if (!e.paint || !e.paint.macro) return;
+  const img = new Image();
+  img.onload = () => {
+    if (exts.get(extKey(e.ex, e.ez)) !== e) return;
+    const cv = document.createElement('canvas'); cv.width = img.width; cv.height = img.height;
+    const cx = cv.getContext('2d'); cx.drawImage(img, 0, 0);
+    e.mac = cx.getImageData(0, 0, img.width, img.height).data; e.macN = img.width;
+    for (let a = 0; a < EXT / T; a++) for (let b = 0; b < EXT / T; b++) { const t = TT.get((e.ex * (EXT / T) + a) + ',' + (e.ez * (EXT / T) + b)); if (t) t.dirty = true; }
+  };
+  img.src = 'data:image/png;base64,' + e.paint.macro;
+}
 function addExt(ex, ez, height, heights, hstep, paint) {
   const e = { ex, ez, height, h: new Float32Array(EXT * EXT).fill(height) };
-  if (paint) e.paint = paint;          // the tile's own ground paint for the game (kept as it is)
+  if (paint) { e.paint = paint; loadExtPaint(e); }          // the tile's own ground paint for the game (kept as it is; drawn too)
   if (heights) { try { const b = decodeTileHeights(heights, hstep || 2); if (b) { e.base = b; e.b64 = heights; e.hstep = hstep || 2; e.h.set(b); } } catch {} }
   exts.set(extKey(ex, ez), e);
   for (let a = 0; a < EXT / T; a++) for (let b = 0; b < EXT / T; b++) addRenderTile(ex * (EXT / T) + a, ez * (EXT / T) + b);
