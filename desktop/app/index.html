@@ -209,6 +209,7 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
         <button id="loadBtn">Open a map file…</button>
         <button id="dungeonBtn">Dungeons…</button>
         <button id="buildingsBtn">Buildings…</button>
+        <button id="worldsBtn" title="Look round a whole big Minecraft world (desktop\worlds)">Big worlds…</button>
         <input type="file" id="fileIn" accept=".json,application/json" hidden>
       </div>
     </div>
@@ -235,6 +236,10 @@ const $ = id => document.getElementById(id);
 const setStatus = (msg, cls = '') => { const s = $('outStatus'); s.textContent = msg; s.className = 'status ' + cls; };
 
 let BASE, H;                       // heights in metres, row-major [z][x]
+let GAMEBASE = null;               // the game's own ground, kept for maps that don't replace it
+// A map can replace the main 4 km ground with its own (terrain.main: heights every hstep m, 0..65535 = 0..1000 m, row 0 = z -2048;
+// paint.macro: a PNG of its colours, top row = north). The game's own scenery is then hidden.
+let MAINREP = null, MAINMAC = null, MAINMACN = 0;
 const state = { tool: 'raise', radius: 30, strength: 30, kind: 'spawner', place: null, sel: null, grid: false, diff: false };
 let strokes = [], objects = [], undoStack = [], redoStack = [], uid = 1;
 let dungeons = null;              // made in the dungeon maker (dungeon.html); kept as they are
@@ -427,6 +432,14 @@ for (let tz = 0; tz < NT; tz++) for (let tx = 0; tx < NT; tx++) addRenderTile(tx
 const C = { deep: [0.20, 0.22, 0.20], grass: [0.35, 0.47, 0.22], grass2: [0.46, 0.53, 0.27], dirt: [0.47, 0.40, 0.29], rock: [0.48, 0.47, 0.45], snow: [0.88, 0.89, 0.9] };
 function shade(out, k, h, ny, d, gi, gj) {
   let c;
+  if (MAINMAC && gi != null && inMain(gi, gj)) {           // a replaced main ground: its own colours, darker on slopes
+    const n = MAINMACN, u = Math.min(n - 1, Math.floor(gi / (N - 1) * n)), v = n - 1 - Math.min(n - 1, Math.floor(gj / (N - 1) * n)), o = (v * n + u) * 4;
+    const sl = 0.82 + 0.18 * Math.min(1, Math.max(0, (ny - 0.6) / 0.4));
+    c = [MAINMAC[o] / 255 * sl, MAINMAC[o + 1] / 255 * sl, MAINMAC[o + 2] / 255 * sl];
+    const pk = Math.min(PG - 1, gj >> 1) * PG + Math.min(PG - 1, gi >> 1), L = pL[pk];
+    if (L !== 255 && PAINT_LAYERS[L]) { const w = pW[pk], lc = PAINT_LAYERS[L].color; c = c.map((x, q) => x * (1 - w) + lc[q] * w); }
+    out[k] = c[0]; out[k + 1] = c[1]; out[k + 2] = c[2]; return;
+  }
   if (TERR.useTex.value && h >= 6 && inMain(gi, gj)) {    // coloured per pixel in the shader: only shade slopes here
     const sl = 0.82 + 0.18 * Math.min(1, Math.max(0, (ny - 0.6) / 0.4)); out[k] = out[k + 1] = out[k + 2] = sl; return;
   }
@@ -1616,7 +1629,7 @@ $('wholeBtn').onclick = () => { const L = landBounds(), cx = (L[0] + L[2]) / 2, 
   controls.target.set(cx, 150, -cz); camera.position.set(cx, 150 + sz * 0.88, -cz + sz * 0.64); };
 $('topBtn').onclick = () => { const t = controls.target; camera.position.set(t.x, t.y + Math.max(300, camera.position.distanceTo(t)), t.z + 0.01); };
 $('gridBtn').onclick = toggleGrid;
-$('diffBtn').onclick = () => { state.diff = !state.diff; $('diffBtn').setAttribute('aria-pressed', String(state.diff)); TERR.useTex.value = !state.diff && TERR.colMap.value ? 1 : 0; markAllDirty(); };
+$('diffBtn').onclick = () => { state.diff = !state.diff; $('diffBtn').setAttribute('aria-pressed', String(state.diff)); TERR.useTex.value = !state.diff && !MAINREP && TERR.colMap.value ? 1 : 0; markAllDirty(); };
 
 // ================================================================ map file
 function mapFile() {
@@ -1626,6 +1639,7 @@ function mapFile() {
     terrain: { base: 'MasterTerrainData', origin: [ORIGIN, ORIGIN], size: 4096, heightMax: HMAX,
       strokes: strokes.map(s => ({ op: s.op, r: s.r, s: s.s, k: s.k, t: s.t, pts: s.pts })),
       ...(SEA.level != null ? { sea: { level: SEA.level } } : {}),
+      ...(MAINREP ? { main: MAINREP } : {}),
       extend: { tile: EXT, tiles: [...exts.values()].map(e => ({ x: e.ex, z: e.ez, height: e.height, ...(e.b64 ? { heights: e.b64, hstep: e.hstep } : {}), ...(e.paint ? { paint: e.paint } : {}) })) },
       paint: { grid: PSP, source: PAINT_LAYERS[0] ? PAINT_LAYERS[0].source : 'generic',
         layers: PAINT_LAYERS.map(l => ({ id: l.id, name: l.name, index: l.index, color: l.color.map(v => +v.toFixed(3)) })),
@@ -1660,10 +1674,35 @@ function mapFile() {
   };
 }
 let mapNotes = null;
+// replace (or give back) the main ground: heights, colours, and the game's scenery shown or hidden
+function setMain(main) {
+  MAINREP = null; MAINMAC = null; MAINMACN = 0;
+  if (main && main.heights) {
+    try {
+      const st = +main.hstep || 2, n = 4096 / st + 1, bin = atob(main.heights);
+      if (bin.length < n * n * 2) throw new Error('short');
+      const u = new Uint16Array(n * n); for (let k = 0; k < n * n; k++) u[k] = bin.charCodeAt(2 * k) | (bin.charCodeAt(2 * k + 1) << 8);
+      for (let j = 0; j < N; j++) { const fz = j / st, z0 = Math.min(n - 1, Math.floor(fz)), z1 = Math.min(z0 + 1, n - 1), tz = fz - z0;
+        for (let i = 0; i < N; i++) { const fx = i / st, x0 = Math.min(n - 1, Math.floor(fx)), x1 = Math.min(x0 + 1, n - 1), tx = fx - x0;
+          BASE[j * N + i] = ((u[z0 * n + x0] * (1 - tx) + u[z0 * n + x1] * tx) * (1 - tz) + (u[z1 * n + x0] * (1 - tx) + u[z1 * n + x1] * tx) * tz) / 65535 * HMAX; } }
+      MAINREP = main;
+      if (main.paint && main.paint.macro) {
+        const img = new Image();
+        img.onload = () => { if (MAINREP !== main) return; const cv = document.createElement('canvas'); cv.width = img.width; cv.height = img.height;
+          const cx = cv.getContext('2d'); cx.drawImage(img, 0, 0); MAINMAC = cx.getImageData(0, 0, img.width, img.height).data; MAINMACN = img.width; markAllDirty(); };
+        img.src = 'data:image/png;base64,' + main.paint.macro;
+      }
+    } catch (e) { MAINREP = null; setStatus('This map\'s own main ground couldn\'t be read, so the game\'s is shown.', 'err'); }
+  }
+  if (!MAINREP && GAMEBASE) BASE.set(GAMEBASE);
+  TERR.useTex.value = !MAINREP && !state.diff && TERR.colMap.value ? 1 : 0;
+  scenery.visible = !MAINREP;
+}
 function loadMap(m) {
   if (!m || m.format !== 'worldforge-map') throw new Error('This isn’t a WorldForge map file.');
   mapNotes = m.notes || null;
   mapWater = Array.isArray(m.water) ? m.water : null;
+  setMain(m.terrain?.main || null);
   for (const e of [...exts.values()]) removeExt(e.ex, e.ez);
   for (const t of m.terrain?.extend?.tiles || []) addExt(+t.x, +t.z, +t.height, t.heights, +t.hstep || 2, t.paint);
   setSea(m.terrain?.sea && m.terrain.sea.level != null ? m.terrain.sea.level : null);
@@ -1722,6 +1761,7 @@ $('dungeonBtn').onclick = async () => {
   $('saveBtn').click(); await new Promise(r => setTimeout(r, 400));
   location.href = 'dungeon.html?map=' + encodeURIComponent(fileName());
 };
+$('worldsBtn').onclick = async () => { $('saveBtn').click(); await new Promise(r => setTimeout(r, 400)); location.href = 'worldview.html'; };
 $('buildingsBtn').onclick = async () => { $('saveBtn').click(); await new Promise(r => setTimeout(r, 400)); location.href = 'buildings.html'; };
 $('fileIn').onchange = async () => {
   const f = $('fileIn').files[0]; if (!f) return;
@@ -1922,7 +1962,7 @@ async function loadGround() {
       paintTex = new THREE.DataTexture(paintData, PG, PG, THREE.RGBAFormat); paintTex.magFilter = paintTex.minFilter = THREE.LinearFilter; paintTex.needsUpdate = true; TERR.paintMap.value = paintTex;
       for (let k = 0; k < PG * PG; k++) paintTexel(k);
       await buildLayerAtlas();
-      TERR.useTex.value = 1; markAllDirty();
+      TERR.useTex.value = MAINREP ? 0 : 1; markAllDirty();
     } catch {}
   }
 }
@@ -1952,6 +1992,7 @@ async function boot() {
   if (new TextDecoder().decode(new Uint8Array(t, 0, 4)) !== 'ATTH' || head.getInt32(8, true) !== N) throw new Error('the terrain in the cache isn’t the 4097 x 4097 overworld. Run build_cache.py again.');
   const raw = new Uint16Array(t, 16, N * N);
   BASE = new Float32Array(N * N); for (let i = 0; i < N * N; i++) BASE[i] = raw[i] / 32766 * HMAX;
+  GAMEBASE = new Float32Array(BASE);
   H = new Float32Array(BASE);
   PREFABS = p; for (const [n, h] of Object.entries(p)) HASH2NAME[h] = n;
   setTool('raise');
