@@ -32,6 +32,7 @@
   <p><select id="worldSel"></select> <button id="homeBtn">Spawn</button> <button id="editorBtn">Editor</button></p>
   <canvas id="mini"></canvas>
   <p>Click the little map to go there. <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> move, <kbd>Q</kbd>/<kbd>E</kbd> down/up, <kbd>Shift</kbd> faster; drag to look, right-drag to pan, wheel to zoom.</p>
+  <p><label><input type="checkbox" id="blocksChk" checked> Builds as blocks close up</label></p>
   <p><label><input type="checkbox" id="fogChk" checked> Haze</label> &nbsp; <label>Detail range <input type="range" id="rangeIn" min="1" max="4" value="2"></label></p>
   <p style="margin-top:8px;color:var(--ink)">Biggest builds</p>
   <ul id="sites"></ul>
@@ -83,7 +84,7 @@ const MAT = new THREE.MeshLambertMaterial({ vertexColors: true });
 const farGroup = new THREE.Group(), nearGroup = new THREE.Group(); scene.add(farGroup, nearGroup);
 let FAR = null;
 async function loadWorld(name) {
-  WORLD = name; farGroup.clear(); for (const r of near.values()) disposeNear(r); near.clear(); groupCache.clear();
+  WORLD = name; farGroup.clear(); for (const r of near.values()) disposeNear(r); near.clear(); groupCache.clear(); for (const m of blocks.values()) { blockGroup.remove(m); if (m.geometry) m.geometry.dispose(); } blocks.clear(); bCache.clear();
   META = await (await fetch(`/worlds/${encodeURIComponent(name)}/meta.json`)).json();
   status('Loading the whole world at ' + META.far + ' m…');
   const raw = await inflate(await (await fetch(`/worlds/${encodeURIComponent(name)}/far.bin`)).arrayBuffer());
@@ -156,6 +157,66 @@ async function updateNear() {
     }
   } finally { busy = false; }
 }
+
+// ---- builds as real blocks close up (worlds made by WorldForge's Minecraft reader have b_GX_GZ.bin: the outside blocks of builds)
+const blockGroup = new THREE.Group(); scene.add(blockGroup);
+const BMAT = new THREE.MeshBasicMaterial({ vertexColors: true });
+const blocks = new Map(), bCache = new Map(); let bBusy = false;
+async function getBlockGroup(gx, gz) {
+  const key = gx + ',' + gz;
+  if (bCache.has(key)) return bCache.get(key);
+  if (!META.blocks || !META.blocks[key]) return null;
+  const buf = new Uint8Array(await (await fetch(`/worlds/${encodeURIComponent(WORLD)}/b_${gx}_${gz}.bin`)).arrayBuffer());
+  const dv = new DataView(buf.buffer), regs = new Map(); let o = 0;
+  while (o < buf.length) { const rx = dv.getInt32(o, true), rz = dv.getInt32(o + 4, true), n = dv.getUint32(o + 8, true), len = dv.getUint32(o + 12, true); regs.set(rx + ',' + rz, { n, blob: buf.subarray(o + 16, o + 16 + len) }); o += 16 + len; }
+  bCache.set(key, regs); if (bCache.size > 6) bCache.delete(bCache.keys().next().value);
+  return regs;
+}
+const FACES = [ // normal, 4 corners (unit cube), shade
+  [[0, 1, 0], [[0, 1, 0], [0, 1, 1], [1, 1, 1], [1, 1, 0]], 1.0], [[0, -1, 0], [[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1]], 0.5],
+  [[1, 0, 0], [[1, 0, 0], [1, 1, 0], [1, 1, 1], [1, 0, 1]], 0.8], [[-1, 0, 0], [[0, 0, 0], [0, 0, 1], [0, 1, 1], [0, 1, 0]], 0.72],
+  [[0, 0, 1], [[0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]], 0.86], [[0, 0, -1], [[0, 0, 0], [0, 1, 0], [1, 1, 0], [1, 0, 0]], 0.66]];
+function blockMesh(raw, n, rx, rz) {
+  const xs = new Uint16Array(raw.buffer, 0, n), ys = new Uint16Array(raw.buffer, n * 2, n), zs = new Uint16Array(raw.buffer, n * 4, n), rgb = new Uint8Array(raw.buffer, n * 6, n * 3);
+  const key = (x, y, z) => (y * 512 + z) * 512 + x, have = new Set();
+  for (let k = 0; k < n; k++) have.add(key(xs[k], ys[k], zs[k]));
+  let nf = 0; const open = new Uint8Array(n);
+  for (let k = 0; k < n; k++) { let m = 0; for (let f = 0; f < 6; f++) { const d = FACES[f][0], x = xs[k] + d[0], y = ys[k] + d[1], z = zs[k] + d[2]; if (x < 0 || z < 0 || x > 511 || z > 511 || !have.has(key(x, y, z))) { m |= 1 << f; nf++; } } open[k] = m; }
+  const pos = new Float32Array(nf * 12), col = new Float32Array(nf * 12), idx = new Uint32Array(nf * 6); let v = 0, q = 0;
+  const X0 = rx * 512, Z0 = rz * 512, yo = META.yoff;
+  for (let k = 0; k < n; k++) {
+    const m = open[k]; if (!m) continue;
+    const r = toLinear(rgb[k * 3]), g = toLinear(rgb[k * 3 + 1]), b = toLinear(rgb[k * 3 + 2]), bx = X0 + xs[k], by = ys[k] - yo, bz = Z0 + zs[k];
+    for (let f = 0; f < 6; f++) {
+      if (!(m & (1 << f))) continue;
+      const [, cs, sh] = FACES[f];
+      idx.set([v, v + 1, v + 2, v, v + 2, v + 3], q); q += 6;
+      for (const c of cs) { pos[v * 3] = bx + c[0]; pos[v * 3 + 1] = by + c[1]; pos[v * 3 + 2] = bz + c[2]; col[v * 3] = r * sh; col[v * 3 + 1] = g * sh; col[v * 3 + 2] = b * sh; v++; }
+    }
+  }
+  const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.BufferAttribute(pos, 3)); geo.setAttribute('color', new THREE.BufferAttribute(col, 3)); geo.setIndex(new THREE.BufferAttribute(idx, 1));
+  return new THREE.Mesh(geo, BMAT);
+}
+async function updateBlocks() {
+  if (!META || bBusy) return; bBusy = true;
+  try {
+    const p = controls.target, on = $('blocksChk').checked && camera.position.distanceTo(p) < 1500, R = 700, want = new Set();
+    if (on && META.blocks) for (let rz = Math.floor((p.z - R) / 512); rz <= Math.floor((p.z + R) / 512); rz++) for (let rx = Math.floor((p.x - R) / 512); rx <= Math.floor((p.x + R) / 512); rx++) {
+      const dx = Math.max(0, Math.abs(p.x - (rx * 512 + 256)) - 256), dz = Math.max(0, Math.abs(p.z - (rz * 512 + 256)) - 256);
+      if (dx * dx + dz * dz <= R * R) want.add(rx + ',' + rz);
+    }
+    for (const [k, m] of blocks) if (!want.has(k)) { blockGroup.remove(m); if (m.geometry) m.geometry.dispose(); blocks.delete(k); }
+    const todo = [...want].filter(k => !blocks.has(k)).sort((a, b) => { const d = k => { const [x, z] = k.split(',').map(Number); return (x * 512 + 256 - p.x) ** 2 + (z * 512 + 256 - p.z) ** 2; }; return d(a) - d(b); });
+    for (const k of todo.slice(0, 1)) {
+      const [rx, rz] = k.split(',').map(Number), G = META.group;
+      const regs = await getBlockGroup(Math.floor(rx / G), Math.floor(rz / G)); const e = regs && regs.get(k);
+      if (!e) { blocks.set(k, new THREE.Group()); continue; }
+      status(`Building blocks for region ${k} (${e.n.toLocaleString()} blocks)…`);
+      const m = blockMesh(await inflate(e.blob), e.n, rx, rz);
+      blocks.set(k, m); blockGroup.add(m); status(`${WORLD}: builds close up are drawn as blocks`);
+    }
+  } finally { bBusy = false; }
+}
 // ---- the little map
 function drawMini() {
   const cv = $('mini'), W = FAR.W, H = FAR.H; cv.width = W; cv.height = H;
@@ -192,7 +253,7 @@ function loop(t) {
   if (mv.lengthSq()) { mv.multiplyScalar(sp); camera.position.add(mv); controls.target.add(mv); }
   controls.update();
   scene.fog.near = $('fogChk').checked ? 1500 : 1e6; scene.fog.far = $('fogChk').checked ? 9000 : 2e6;
-  if (t - lastNear > 250) { lastNear = t; updateNear(); drawMiniMarker();
+  if (t - lastNear > 250) { lastNear = t; updateNear(); updateBlocks(); drawMiniMarker();
     const p = controls.target; $('hud').textContent = `x ${Math.round(p.x)}  z ${Math.round(p.z)}  ground ${Math.round(heightAt(p.x, p.z))}  ·  ${near.size} detailed regions`; }
   renderer.render(scene, camera); requestAnimationFrame(loop);
 }

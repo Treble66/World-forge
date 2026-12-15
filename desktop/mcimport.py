@@ -143,10 +143,13 @@ def read_region(data, RX, RZ):
         bm = cls == 6
         bt, kb, ab = top(bm); A['btop'][sl] = bt; bblock[sl] = np.where(ab, nm[kb, zz, xx], 0)
         bn[sl] = np.minimum(bm.sum(0), 255)
-        if bm.any():                                   # built blocks standing on or above the ground (for remaking builds later)
-            yy, z2, x2 = np.nonzero(bm & (np.arange(YH)[:, None, None] + YMIN >= g[None] - 2))
+        if bm.any():                                   # the outside of builds standing on or above the ground (for the viewer, and remaking them later)
+            occ = np.pad((cls == 2) | (cls == 3) | (cls == 4) | bm, 1)
+            hid = occ[:-2, 1:-1, 1:-1] & occ[2:, 1:-1, 1:-1] & occ[1:-1, :-2, 1:-1] & occ[1:-1, 2:, 1:-1] & occ[1:-1, 1:-1, :-2] & occ[1:-1, 1:-1, 2:]
+            yy, z2, x2 = np.nonzero(bm & ~hid & (np.arange(YH)[:, None, None] + YMIN >= g[None] - 2))
             if len(yy): built.append(np.stack([x2 + ox, yy, z2 + oz, nm[yy, z2, x2]], 1).astype(np.uint16))
     built = np.concatenate(built) if built else np.zeros((0, 4), np.uint16)
+    if len(built) > 3_000_000: built = built[np.argsort(-built[:, 1].astype(np.int32), kind='stable')[:3_000_000]]   # a giant solid build: keep its upper part
     return dict(**A, gblock=gblock, logblock=logblock, bblock=bblock, bn=bn, have=have, built=built, names=np.array(names or ['minecraft:air']))
 
 # ================================================================ colours
@@ -305,23 +308,29 @@ def _region_job(args):
         g = d['ground'].astype(np.float32)
         top = g.copy(); rgb = pal[d['gblock']]
         bt = np.where(d['bn'] > 0, d['btop'], -9999).astype(np.float32)
-        for h, col in ((d['log_top'], 'log'), (d['leaf_top'], 'leaf'), (bt, 'build'), (d['water'], 'water')):
-            m = h > top
-            if col == 'build': rgb[m] = pal[d['bblock']][m]
-            elif col == 'water': rgb[m] = (63, 118, 228)
-            elif col == 'leaf': rgb[m] = (58, 100, 40)
-            else: rgb[m] = (90, 70, 45)
-            top = np.where(m, h, top)
-        s = np.where(d['have'] & (top > -9999), top + 1.0, np.nan)
-        sb = s.reshape(256, 2, 256, 2).transpose(0, 2, 1, 3).reshape(256, 256, 4)
-        sbf = np.where(np.isnan(sb), -1e9, sb); k = sbf.argmax(2)
-        h2 = np.take_along_axis(sbf, k[..., None], 2)[..., 0]; h2[h2 < -1e8] = np.nan
-        c2 = np.take_along_axis(rgb.reshape(256, 2, 256, 2, 3).transpose(0, 2, 1, 3, 4).reshape(256, 256, 4, 3), k[..., None, None], 2)[:, :, 0, :]
+        def look(builds):
+            top = g.copy(); rgb = pal[d['gblock']]
+            for h, col in ((d['log_top'], 'log'), (d['leaf_top'], 'leaf')) + (((bt, 'build'),) if builds else ()) + ((d['water'], 'water'),):
+                m = h > top
+                if col == 'build': rgb[m] = pal[d['bblock']][m]
+                elif col == 'water': rgb[m] = (63, 118, 228)
+                elif col == 'leaf': rgb[m] = (58, 100, 40)
+                else: rgb[m] = (90, 70, 45)
+                top = np.where(m, h, top)
+            s = np.where(d['have'] & (top > -9999), top + 1.0, np.nan)
+            sb = s.reshape(256, 2, 256, 2).transpose(0, 2, 1, 3).reshape(256, 256, 4)
+            sbf = np.where(np.isnan(sb), -1e9, sb); k = sbf.argmax(2)
+            h = np.take_along_axis(sbf, k[..., None], 2)[..., 0]; h[h < -1e8] = np.nan
+            c = np.take_along_axis(rgb.reshape(256, 2, 256, 2, 3).transpose(0, 2, 1, 3, 4).reshape(256, 256, 4, 3), k[..., None, None], 2)[:, :, 0, :]
+            return h, c
+        h2, c2 = look(True)                            # everything (the preview and the far view)
+        h2n, c2n = look(False)                         # without builds (close up, where builds are drawn as blocks)
         surfb = (d['btop'] >= d['ground']) & (d['bn'] > 0)
         b8 = np.where(surfb, d['bn'], 0).astype(np.int32).reshape(64, 8, 64, 8).sum((1, 3))
         w = d['water']; wv = w[(w > -9999) & d['have']]
         whist = np.bincount(np.clip(wv.astype(np.int32) - YMIN, 0, YH - 1), minlength=YH).astype(np.int32)
-        np.savez_compressed(out, **d, h2=h2.astype(np.float16), c2=np.clip(c2, 0, 255).astype(np.uint8), b8=b8.astype(np.int32), whist=whist)
+        np.savez_compressed(out, **d, h2=h2.astype(np.float16), c2=np.clip(c2, 0, 255).astype(np.uint8),
+                            h2n=h2n.astype(np.float16), c2n=np.clip(c2n, 0, 255).astype(np.uint8), b8=b8.astype(np.int32), whist=whist)
         return rx, rz, None
     except Exception as e:
         try: open(out, 'wb').close()
@@ -417,6 +426,7 @@ def preview(name, info):
             'land': ([int(RX0 * 512 + land[:, 1].min() * 8), int(RZ0 * 512 + land[:, 0].min() * 8),
                       int(RX0 * 512 + land[:, 1].max() * 8 + 8), int(RZ0 * 512 + land[:, 0].max() * 8 + 8)] if len(land) else None)}
 
+BLOCK_CAP = 600_000                                     # most build blocks drawn for one region in the viewer
 def viewer_pack(name, meta, progress=print):
     """worlds/<name>/: meta.json, far.bin (16 m), g_GX_GZ.bin (4 x 4 regions at 2 m) for worldview.html"""
     files = region_files(name); dst = os.path.join(WORLDS, name); os.makedirs(dst, exist_ok=True)
@@ -426,13 +436,15 @@ def viewer_pack(name, meta, progress=print):
     def get(k):
         if k in cache: return cache[k]
         if k not in files: return None
-        try: d = np.load(files[k]); v = (d['h2'].astype(np.float32), d['c2'])
+        try:
+            d = np.load(files[k])
+            v = (d['h2'].astype(np.float32), d['c2'], (d['h2n'].astype(np.float32), d['c2n']) if 'h2n' in d else None)
         except Exception: v = None
         cache[k] = v
         if len(cache) > 40: cache.popitem(last=False)
         return v
     FW, FH = (RX1 - RX0 + 1) * 32, (RZ1 - RZ0 + 1) * 32
-    farH = np.full((FH, FW), np.nan, np.float32); farC = np.zeros((FH, FW, 3), np.float32); groups = {}
+    farH = np.full((FH, FW), np.nan, np.float32); farC = np.zeros((FH, FW, 3), np.float32); groups = {}; bgroups = {}
     for gz in range(RZ0 // G, RZ1 // G + 1):
         for gx in range(RX0 // G, RX1 // G + 1):
             parts = []
@@ -440,12 +452,14 @@ def viewer_pack(name, meta, progress=print):
                 for rx in range(gx * G, gx * G + G):
                     a = get((rx, rz))
                     if a is None: continue
-                    hs, cs = a
+                    hs, cs = a[0], a[1]
+                    nr = lambda q: (q[2] or q[:2]) if q else None     # the near look: without builds when there's one
+                    hn, cn = nr(a)
                     Hh = np.full((N, N), np.nan, np.float32); C = np.zeros((N, N, 3), np.uint8)
-                    Hh[:256, :256] = hs; C[:256, :256] = cs
-                    e, s, se = get((rx + 1, rz)), get((rx, rz + 1)), get((rx + 1, rz + 1))
-                    Hh[:256, 256], C[:256, 256] = (e[0][:, 0], e[1][:, 0]) if e else (hs[:, -1], cs[:, -1])
-                    Hh[256, :256], C[256, :256] = (s[0][0], s[1][0]) if s else (hs[-1], cs[-1])
+                    Hh[:256, :256] = hn; C[:256, :256] = cn
+                    e, s, se = nr(get((rx + 1, rz))), nr(get((rx, rz + 1))), nr(get((rx + 1, rz + 1)))
+                    Hh[:256, 256], C[:256, 256] = (e[0][:, 0], e[1][:, 0]) if e else (hn[:, -1], cn[:, -1])
+                    Hh[256, :256], C[256, :256] = (s[0][0], s[1][0]) if s else (hn[-1], cn[-1])
                     Hh[256, 256], C[256, 256] = (se[0][0, 0], se[1][0, 0]) if se else (Hh[255, 255], C[255, 255])
                     hu = np.where(np.isnan(Hh), 65535, np.clip((Hh + 64) * 64, 0, 65534)).astype('<u2')
                     blob = zlib.compress(hu.tobytes() + C.tobytes(), 6)
@@ -456,10 +470,22 @@ def viewer_pack(name, meta, progress=print):
                     farC[y0:y0 + 32, x0:x0 + 32] = cs.reshape(32, 8, 32, 8, 3).mean((1, 3))
             if parts:
                 open(os.path.join(dst, f'g_{gx}_{gz}.bin'), 'wb').write(b''.join(parts)); groups[f'{gx},{gz}'] = len(parts)
+                bparts = []                                      # builds as blocks: per region x, y (+64), z uint16 and colour
+                for rz in range(gz * G, gz * G + G):
+                    for rx in range(gx * G, gx * G + G):
+                        if (rx, rz) not in files: continue
+                        try: d = np.load(files[(rx, rz)]); bv = d['built']; names = [str(n) for n in d['names']]
+                        except Exception: continue
+                        if not len(bv): continue
+                        bv = bv[np.argsort(-bv[:, 1].astype(np.int32), kind='stable')[:BLOCK_CAP]] if len(bv) > BLOCK_CAP else bv
+                        pal = np.array([colour(n) for n in names], np.uint8)
+                        blob = zlib.compress(np.ascontiguousarray(bv[:, :3].T).astype('<u2').tobytes() + pal[bv[:, 3]].tobytes(), 6)
+                        bparts.append(struct.pack('<iiII', rx, rz, len(bv), len(blob)) + blob)
+                if bparts: open(os.path.join(dst, f'b_{gx}_{gz}.bin'), 'wb').write(b''.join(bparts)); bgroups[f'{gx},{gz}'] = len(bparts)
                 progress(f'World viewer: packed {sum(groups.values())} of {len(files)} regions')
     fh = np.where(np.isnan(farH), 65535, np.clip((farH + 64) * 64, 0, 65534)).astype('<u2')
     open(os.path.join(dst, 'far.bin'), 'wb').write(zlib.compress(fh.tobytes() + np.clip(farC, 0, 255).astype(np.uint8).tobytes(), 6))
-    json.dump({'rx0': RX0, 'rz0': RZ0, 'rx1': RX1, 'rz1': RZ1, 'group': G, 'step': 2, 'far': FAR, 'farW': FW, 'farH': FH, 'groups': groups,
+    json.dump({'rx0': RX0, 'rz0': RZ0, 'rx1': RX1, 'rz1': RZ1, 'group': G, 'step': 2, 'far': FAR, 'farW': FW, 'farH': FH, 'groups': groups, 'blocks': bgroups,
                'spawn': meta.get('spawn'), 'sites': [dict(s, top=0) for s in meta.get('sites', [])], 'scale': 64, 'yoff': 64},
               open(os.path.join(dst, 'meta.json'), 'w'), default=int)
 
