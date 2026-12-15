@@ -9,6 +9,7 @@ from urllib.parse import unquote, urlparse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 APP, CACHE, MAPS, BUILDS = (os.path.join(HERE, d) for d in ("app", "cache", "maps", "buildings"))
+WORLDS = os.path.join(HERE, "worlds")            # big worlds for the world viewer (worldview.html): worlds/<name>/meta.json, far.bin, g_*.bin
 PORT = int(sys.argv[sys.argv.index("--port") + 1]) if "--port" in sys.argv else 8777
 os.makedirs(MAPS, exist_ok=True); os.makedirs(BUILDS, exist_ok=True)
 TYPES = {".glb": "model/gltf-binary", ".bin": "application/octet-stream", ".json": "application/json", ".js": "text/javascript",
@@ -75,6 +76,12 @@ class Handler(SimpleHTTPRequestHandler):
             return self.send_json(200, sorted(out, key=lambda m: -m["modified"]))
         if path.startswith("/api/buildings/"):
             return self.send_file(os.path.join(BUILDS, build_name(path[len("/api/buildings/"):])))
+        if path == "/api/worlds":
+            out = sorted(d for d in (os.listdir(WORLDS) if os.path.isdir(WORLDS) else []) if os.path.isfile(os.path.join(WORLDS, d, "meta.json")))
+            return self.send_json(200, out)
+        if path.startswith("/worlds/"):
+            p = self.resolve(WORLDS, path[len("/worlds/"):])
+            return self.send_file(p) if p else self.send_json(403, {"error": "no"})
         if path.startswith("/cache/scenery/tex/"): path = "/cache/tex/" + path[len("/cache/scenery/tex/"):]
         if path.startswith("/cache/"):
             p = self.resolve(CACHE, path[len("/cache/"):])

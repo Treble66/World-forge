@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>WorldForge world viewer</title>
+<style>
+  :root { --bg: #111418; --panel: #1a1f26ee; --ink: #e8ecf1; --mute: #9aa6b2; --acc: #7fd1b9; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink); font: 13px/1.4 system-ui, sans-serif; overflow: hidden; }
+  #view { position: fixed; inset: 0; }
+  .panel { position: fixed; background: var(--panel); border: 1px solid #2c3440; border-radius: 8px; padding: 10px 12px; }
+  #side { top: 12px; left: 12px; width: 280px; max-height: calc(100% - 24px); overflow: auto; }
+  #side h1 { font-size: 15px; margin: 0 0 6px; }
+  #side p { margin: 4px 0; color: var(--mute); }
+  #side select, #side button { background: #222a34; color: var(--ink); border: 1px solid #344050; border-radius: 6px; padding: 4px 8px; font: inherit; }
+  #side button:hover { border-color: var(--acc); }
+  #mini { display: block; width: 100%; margin: 8px 0; border-radius: 4px; cursor: crosshair; image-rendering: pixelated; }
+  #sites { list-style: none; margin: 6px 0 0; padding: 0; }
+  #sites li { padding: 3px 4px; border-radius: 4px; cursor: pointer; color: var(--mute); }
+  #sites li:hover { background: #26303c; color: var(--ink); }
+  #hud { bottom: 12px; left: 12px; color: var(--mute); }
+  #status { bottom: 12px; right: 12px; color: var(--mute); }
+  kbd { background: #222a34; border: 1px solid #344050; border-radius: 3px; padding: 0 4px; font: 11px monospace; }
+  label { color: var(--mute); }
+</style>
+</head>
+<body>
+<div id="view"></div>
+<div id="side" class="panel">
+  <h1>World viewer</h1>
+  <p>Look-only view of a whole Minecraft world, 1 block = 1 m. Close by it's drawn at 2 m detail, further out at 16 m.</p>
+  <p><select id="worldSel"></select> <button id="homeBtn">Spawn</button> <button id="editorBtn">Editor</button></p>
+  <canvas id="mini"></canvas>
+  <p>Click the little map to go there. <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> move, <kbd>Q</kbd>/<kbd>E</kbd> down/up, <kbd>Shift</kbd> faster; drag to look, right-drag to pan, wheel to zoom.</p>
+  <p><label><input type="checkbox" id="fogChk" checked> Haze</label> &nbsp; <label>Detail range <input type="range" id="rangeIn" min="1" max="4" value="2"></label></p>
+  <p style="margin-top:8px;color:var(--ink)">Biggest builds</p>
+  <ul id="sites"></ul>
+</div>
+<div id="hud" class="panel">-</div>
+<div id="status" class="panel">Loading…</div>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const status = t => $('status').textContent = t;
+let META = null, WORLD = '';
+const renderer = new THREE.WebGLRenderer({ antialias: true, logarithmicDepthBuffer: true });
+renderer.setPixelRatio(Math.min(2, devicePixelRatio)); renderer.setSize(innerWidth, innerHeight);
+renderer.outputEncoding = THREE.sRGBEncoding;
+$('view').append(renderer.domElement);
+const scene = new THREE.Scene();
+const SKY = new THREE.Color(0x9ec4e6); scene.background = SKY; scene.fog = new THREE.Fog(SKY, 1500, 9000);
+const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 1, 60000);
+const controls = new THREE.OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true; controls.maxPolarAngle = Math.PI * 0.495; controls.screenSpacePanning = false;
+scene.add(new THREE.HemisphereLight(0xdfefff, 0x5a5040, 0.75));
+const sun = new THREE.DirectionalLight(0xfff2dd, 0.95); sun.position.set(-0.5, 1, 0.35); scene.add(sun);
+addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
+
+async function inflate(buf) { const s = new Response(buf).body.pipeThrough(new DecompressionStream('deflate')); return new Uint8Array(await new Response(s).arrayBuffer()); }
+const toLinear = c => Math.pow(c / 255, 2.2);
+// ---- a height grid (n x n points, spacing sp, from (x0, z0)) as a mesh with vertex colours; 65535 = no ground
+function gridMesh(hu, rgb, nx, nz, sp, x0, z0, scale, yoff, drop) {
+  const pos = new Float32Array(nx * nz * 3), col = new Float32Array(nx * nz * 3), ok = new Uint8Array(nx * nz);
+  for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
+    const k = j * nx + i, u = hu[k];
+    ok[k] = u !== 65535;
+    pos[k * 3] = x0 + i * sp; pos[k * 3 + 1] = ok[k] ? u / scale - yoff - drop : -200; pos[k * 3 + 2] = z0 + j * sp;
+    col[k * 3] = toLinear(rgb[k * 3]); col[k * 3 + 1] = toLinear(rgb[k * 3 + 1]); col[k * 3 + 2] = toLinear(rgb[k * 3 + 2]);
+  }
+  const idx = [];
+  for (let j = 0; j < nz - 1; j++) for (let i = 0; i < nx - 1; i++) {
+    const a = j * nx + i, b = a + 1, c = a + nx, d = c + 1;
+    if (ok[a] && ok[b] && ok[c] && ok[d]) idx.push(a, c, b, b, c, d);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  g.setIndex(idx.length > 65535 ? new THREE.Uint32BufferAttribute(idx, 1) : new THREE.Uint16BufferAttribute(idx, 1));
+  g.computeVertexNormals();
+  return new THREE.Mesh(g, MAT);
+}
+const MAT = new THREE.MeshLambertMaterial({ vertexColors: true });
+const farGroup = new THREE.Group(), nearGroup = new THREE.Group(); scene.add(farGroup, nearGroup);
+let FAR = null;
+async function loadWorld(name) {
+  WORLD = name; farGroup.clear(); for (const r of near.values()) disposeNear(r); near.clear(); groupCache.clear();
+  META = await (await fetch(`/worlds/${encodeURIComponent(name)}/meta.json`)).json();
+  status('Loading the whole world at ' + META.far + ' m…');
+  const raw = await inflate(await (await fetch(`/worlds/${encodeURIComponent(name)}/far.bin`)).arrayBuffer());
+  const W = META.farW, H = META.farH;
+  const hu = new Uint16Array(raw.buffer, 0, W * H), rgb = new Uint8Array(raw.buffer, W * H * 2, W * H * 3);
+  FAR = { hu, rgb, W, H };
+  const X0 = META.rx0 * 512, Z0 = META.rz0 * 512, C = 64;              // 64 x 64 samples (1 km) a piece
+  for (let cz = 0; cz < H; cz += C) for (let cx = 0; cx < W; cx += C) {
+    const nx = Math.min(C + 1, W - cx), nz = Math.min(C + 1, H - cz);
+    const h2 = new Uint16Array(nx * nz), c2 = new Uint8Array(nx * nz * 3); let any = false;
+    for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) { const s = (cz + j) * W + cx + i, d = j * nx + i; h2[d] = hu[s]; if (hu[s] !== 65535) any = true; c2.set(rgb.subarray(s * 3, s * 3 + 3), d * 3); }
+    if (!any) continue;
+    farGroup.add(gridMesh(h2, c2, nx, nz, META.far, X0 + cx * META.far + META.far / 2, Z0 + cz * META.far + META.far / 2, META.scale, META.yoff, 1.5));
+  }
+  drawMini(); listSites();
+  const sp = META.spawn || [ (META.rx0 + META.rx1 + 1) * 256, 80, (META.rz0 + META.rz1 + 1) * 256 ];
+  goTo(sp[0], sp[2], 600);
+  status(`${name}: ${Object.values(META.groups).reduce((a, b) => a + b, 0)} regions, ${(W * META.far / 1000).toFixed(1)} x ${(H * META.far / 1000).toFixed(1)} km`);
+}
+function heightAt(x, z) {
+  if (!FAR) return 64;
+  const i = Math.round((x - META.rx0 * 512) / META.far), j = Math.round((z - META.rz0 * 512) / META.far);
+  if (i < 0 || j < 0 || i >= FAR.W || j >= FAR.H) return 64;
+  const u = FAR.hu[j * FAR.W + i]; return u === 65535 ? 64 : u / META.scale - META.yoff;
+}
+function goTo(x, z, dist) {
+  const y = heightAt(x, z);
+  controls.target.set(x, y, z); camera.position.set(x - dist * 0.35, y + dist * 0.6, z + dist * 0.75); controls.update();
+}
+// ---- near detail: regions within range, loaded a group (4 x 4 regions) at a time
+const near = new Map(), groupCache = new Map(); let loadingGroups = new Set();
+function disposeNear(m) { nearGroup.remove(m); m.geometry.dispose(); }
+async function getGroup(gx, gz) {
+  const key = gx + ',' + gz;
+  if (groupCache.has(key)) return groupCache.get(key);
+  if (!META.groups[key] || loadingGroups.has(key)) return null;
+  loadingGroups.add(key);
+  try {
+    const buf = new Uint8Array(await (await fetch(`/worlds/${encodeURIComponent(WORLD)}/g_${gx}_${gz}.bin`)).arrayBuffer());
+    const dv = new DataView(buf.buffer), regs = new Map(); let o = 0;
+    while (o < buf.length) { const rx = dv.getInt32(o, true), rz = dv.getInt32(o + 4, true), n = dv.getUint32(o + 8, true); regs.set(rx + ',' + rz, buf.subarray(o + 12, o + 12 + n)); o += 12 + n; }
+    groupCache.set(key, regs);
+    if (groupCache.size > 24) groupCache.delete(groupCache.keys().next().value);
+    return regs;
+  } finally { loadingGroups.delete(key); }
+}
+let busy = false;
+async function updateNear() {
+  if (!META || busy) return; busy = true;
+  try {
+    const R = +$('rangeIn').value * 600 + 300, p = controls.target, cy = camera.position.y - heightAt(camera.position.x, camera.position.z);
+    const want = new Set();
+    if (cy < 4000) {
+      const r0x = Math.floor((p.x - R) / 512), r1x = Math.floor((p.x + R) / 512), r0z = Math.floor((p.z - R) / 512), r1z = Math.floor((p.z + R) / 512);
+      for (let rz = r0z; rz <= r1z; rz++) for (let rx = r0x; rx <= r1x; rx++) {
+        const dx = Math.max(0, Math.abs(p.x - (rx * 512 + 256)) - 256), dz = Math.max(0, Math.abs(p.z - (rz * 512 + 256)) - 256);
+        if (dx * dx + dz * dz <= R * R) want.add(rx + ',' + rz);
+      }
+    }
+    for (const [k, m] of near) if (!want.has(k)) { disposeNear(m); near.delete(k); }
+    const todo = [...want].filter(k => !near.has(k)).sort((a, b) => { const d = k => { const [x, z] = k.split(',').map(Number); return (x * 512 + 256 - p.x) ** 2 + (z * 512 + 256 - p.z) ** 2; }; return d(a) - d(b); });
+    for (const k of todo.slice(0, 2)) {
+      const [rx, rz] = k.split(',').map(Number), G = META.group;
+      const regs = await getGroup(Math.floor(rx / G), Math.floor(rz / G)); if (!regs) continue;
+      const blob = regs.get(k); if (!blob) { near.set(k, new THREE.Mesh()); continue; }
+      const raw = await inflate(blob), n = 257;
+      const m = gridMesh(new Uint16Array(raw.buffer, 0, n * n), new Uint8Array(raw.buffer, n * n * 2, n * n * 3), n, n, 2, rx * 512, rz * 512, META.scale, META.yoff, 0);
+      if (near.has(k)) continue;
+      near.set(k, m); nearGroup.add(m);
+    }
+  } finally { busy = false; }
+}
+// ---- the little map
+function drawMini() {
+  const cv = $('mini'), W = FAR.W, H = FAR.H; cv.width = W; cv.height = H;
+  const cx = cv.getContext('2d'), img = cx.createImageData(W, H);
+  for (let k = 0; k < W * H; k++) { const none = FAR.hu[k] === 65535; img.data[k * 4] = none ? 20 : FAR.rgb[k * 3]; img.data[k * 4 + 1] = none ? 22 : FAR.rgb[k * 3 + 1]; img.data[k * 4 + 2] = none ? 26 : FAR.rgb[k * 3 + 2]; img.data[k * 4 + 3] = 255; }
+  cx.putImageData(img, 0, 0); MINI = cx.getImageData(0, 0, W, H);
+}
+let MINI = null;
+function drawMiniMarker() {
+  if (!MINI) return; const cv = $('mini'), cx = cv.getContext('2d'); cx.putImageData(MINI, 0, 0);
+  const i = (controls.target.x - META.rx0 * 512) / META.far, j = (controls.target.z - META.rz0 * 512) / META.far;
+  cx.strokeStyle = '#fff'; cx.lineWidth = Math.max(2, FAR.W / 150); cx.beginPath(); cx.arc(i, j, FAR.W / 60, 0, 7); cx.stroke();
+}
+$('mini').onclick = e => { const r = e.target.getBoundingClientRect(); goTo(META.rx0 * 512 + (e.clientX - r.left) / r.width * FAR.W * META.far, META.rz0 * 512 + (e.clientY - r.top) / r.height * FAR.H * META.far, 700); };
+function listSites() {
+  const ul = $('sites'); ul.innerHTML = '';
+  for (const s of (META.sites || []).slice(0, 60)) {
+    const li = document.createElement('li'), x = (s.mc_x[0] + s.mc_x[1]) / 2, z = (s.mc_z[0] + s.mc_z[1]) / 2;
+    li.textContent = `${(s.blocks / 1000).toFixed(0)}k blocks at ${Math.round(x)}, ${Math.round(z)} (${s.mc_x[1] - s.mc_x[0]} x ${s.mc_z[1] - s.mc_z[0]} m)`;
+    li.onclick = () => goTo(x, z, Math.max(250, (s.mc_x[1] - s.mc_x[0]) * 0.9)); ul.append(li);
+  }
+}
+// ---- keys: fly the target and camera together
+const keys = new Set();
+addEventListener('keydown', e => { if (e.target.tagName !== 'INPUT') keys.add(e.key.toLowerCase()); });
+addEventListener('keyup', e => keys.delete(e.key.toLowerCase()));
+let last = performance.now(), lastNear = 0;
+function loop(t) {
+  const dt = Math.min(0.1, (t - last) / 1000); last = t;
+  const dist = camera.position.distanceTo(controls.target), sp = (keys.has('shift') ? 4 : 1) * Math.max(30, dist) * dt;
+  const f = new THREE.Vector3(); camera.getWorldDirection(f); f.y = 0; f.normalize(); const r = new THREE.Vector3(-f.z, 0, f.x), mv = new THREE.Vector3();
+  if (keys.has('w')) mv.add(f); if (keys.has('s')) mv.sub(f); if (keys.has('d')) mv.add(r); if (keys.has('a')) mv.sub(r);
+  if (keys.has('e')) mv.y += 1; if (keys.has('q')) mv.y -= 1;
+  if (mv.lengthSq()) { mv.multiplyScalar(sp); camera.position.add(mv); controls.target.add(mv); }
+  controls.update();
+  scene.fog.near = $('fogChk').checked ? 1500 : 1e6; scene.fog.far = $('fogChk').checked ? 9000 : 2e6;
+  if (t - lastNear > 250) { lastNear = t; updateNear(); drawMiniMarker();
+    const p = controls.target; $('hud').textContent = `x ${Math.round(p.x)}  z ${Math.round(p.z)}  ground ${Math.round(heightAt(p.x, p.z))}  ·  ${near.size} detailed regions`; }
+  renderer.render(scene, camera); requestAnimationFrame(loop);
+}
+$('homeBtn').onclick = () => { const sp = META.spawn; if (sp) goTo(sp[0], sp[2], 600); };
+$('editorBtn').onclick = () => location.href = 'index.html';
+(async () => {
+  const worlds = await (await fetch('/api/worlds')).json();
+  if (!worlds.length) { status('No worlds yet: put one in WorldForge\'s "worlds" folder.'); return; }
+  for (const w of worlds) { const o = document.createElement('option'); o.value = o.textContent = w; $('worldSel').append(o); }
+  $('worldSel').onchange = () => loadWorld($('worldSel').value);
+  const want = new URLSearchParams(location.search).get('world');
+  await loadWorld(want && worlds.includes(want) ? want : worlds[0]);
+  requestAnimationFrame(loop);
+})().catch(e => status('The world didn’t load: ' + e.message));
+</script>
+</body>
+</html>
