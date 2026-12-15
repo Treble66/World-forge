@@ -77,11 +77,24 @@ class Handler(SimpleHTTPRequestHandler):
         if path.startswith("/api/buildings/"):
             return self.send_file(os.path.join(BUILDS, build_name(path[len("/api/buildings/"):])))
         if path == "/api/worlds":
-            out = sorted(d for d in (os.listdir(WORLDS) if os.path.isdir(WORLDS) else []) if os.path.isfile(os.path.join(WORLDS, d, "meta.json")))
+            names = os.listdir(WORLDS) if os.path.isdir(WORLDS) else []
+            out = sorted({d for d in names if os.path.isfile(os.path.join(WORLDS, d, "meta.json"))} | {d[:-4] for d in names if d.endswith(".zip")})
             return self.send_json(200, out)
         if path.startswith("/worlds/"):
-            p = self.resolve(WORLDS, path[len("/worlds/"):])
-            return self.send_file(p) if p else self.send_json(403, {"error": "no"})
+            rel = path[len("/worlds/"):]
+            p = self.resolve(WORLDS, rel)
+            if p and os.path.isfile(p): return self.send_file(p)
+            # a world can also be a single zip: worlds/<name>.zip holding meta.json, far.bin, g_*.bin
+            name, _, inner = rel.partition("/")
+            z = self.resolve(WORLDS, name + ".zip")
+            if z and os.path.isfile(z) and inner:
+                import zipfile
+                try:
+                    with zipfile.ZipFile(z) as zf: b = zf.read(inner)
+                except KeyError: return self.send_json(404, {"error": "not found"})
+                self.send_response(200); self.send_header("Content-Type", TYPES.get(os.path.splitext(inner)[1].lower(), "application/octet-stream"))
+                self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b); return
+            return self.send_json(404, {"error": "not found"})
         if path.startswith("/cache/scenery/tex/"): path = "/cache/tex/" + path[len("/cache/scenery/tex/"):]
         if path.startswith("/cache/"):
             p = self.resolve(CACHE, path[len("/cache/"):])
