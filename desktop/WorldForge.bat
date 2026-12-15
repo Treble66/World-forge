@@ -40,5 +40,6 @@ if not exist cache\ground\index.json (
   echo Adding the ground's paint layers to the cache ^(one time^)...
   py build_cache.py --ground-only %*
 )
+py -c "import numpy" 2>nul || py -m pip install numpy
 py serve.py
 pause

@@ -4,6 +4,7 @@ Only listens on this computer. Map files you save go into the maps folder here.
     py serve.py --port 9000 --no-browser
 """
 import json, os, re, sys, threading, time, webbrowser
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 from urllib.parse import unquote, urlparse
 
@@ -30,6 +31,27 @@ def build_name(n):
     return n
 
 import traceback
+# ---- Minecraft converter (mcimport.py): one job at a time, run in the background; the editor polls /api/mc/job
+MCJOB = {"state": "idle", "msg": "", "done": 0, "total": 0}
+def mc_start(kind, fn):
+    if MCJOB.get("state") == "running": return False
+    MCJOB.clear(); MCJOB.update(state="running", kind=kind, msg="Starting...", done=0, total=0, started=time.time())
+    def prog(msg, done=None, total=None):
+        MCJOB["msg"] = msg
+        if done is not None: MCJOB["done"], MCJOB["total"] = done, total
+        print("[Minecraft]", msg, flush=True)
+    def run():
+        try: MCJOB["result"] = fn(prog); MCJOB["state"] = "done"
+        except Exception as e:
+            traceback.print_exc(); MCJOB["state"] = "error"; MCJOB["error"] = f"{type(e).__name__}: {e}"
+    threading.Thread(target=run, daemon=True).start()
+    return True
+def mcimport():
+    try:
+        import mcimport as m; return m
+    except ImportError as e:
+        raise RuntimeError("The Minecraft converter needs numpy. Close WorldForge and run WorldForge.bat again (it installs it), or run: py -m pip install numpy") from e
+
 class Handler(SimpleHTTPRequestHandler):
     def log_message(self, fmt, *a): pass
     def handle_one_request(self):
@@ -80,6 +102,13 @@ class Handler(SimpleHTTPRequestHandler):
             names = os.listdir(WORLDS) if os.path.isdir(WORLDS) else []
             out = sorted({d for d in names if os.path.isfile(os.path.join(WORLDS, d, "meta.json"))} | {d[:-4] for d in names if d.endswith(".zip")})
             return self.send_json(200, out)
+        if path == "/api/mc/job": return self.send_json(200, MCJOB)
+        if path == "/api/mc/worlds":
+            try: return self.send_json(200, mcimport().worlds())
+            except Exception as e: return self.send_json(200, {"error": str(e)})
+        if path.startswith("/mc/"):                      # cache/mc/<name>/overview.png, info.json
+            p = self.resolve(os.path.join(CACHE, "mc"), path[len("/mc/"):])
+            return self.send_file(p) if p and os.path.basename(p) in ("overview.png", "info.json") else self.send_json(403, {"error": "no"})
         if path.startswith("/worlds/"):
             rel = path[len("/worlds/"):]
             p = self.resolve(WORLDS, rel)
@@ -105,6 +134,7 @@ class Handler(SimpleHTTPRequestHandler):
     def do_POST(self):
         path = unquote(urlparse(self.path).path)
         if path.startswith("/api/buildings/"): return self.save_building(path[len("/api/buildings/"):])
+        if path in ("/api/mc/scan", "/api/mc/build"): return self.mc_post(path)
         if not path.startswith("/api/maps/"): return self.send_json(404, {"error": "not found"})
         n = int(self.headers.get("Content-Length") or 0)
         if n > 200_000_000: return self.send_json(413, {"error": "map file too large"})
@@ -134,6 +164,26 @@ def _save_building(self, rel):
     os.replace(dst + ".tmp", dst)
     return self.send_json(200, {"ok": True, "name": name, "path": dst})
 Handler.save_building = _save_building
+
+def _mc_post(self, path):
+    n = int(self.headers.get("Content-Length") or 0)
+    try: q = json.loads(self.rfile.read(min(n, 1_000_000)) or b"{}")
+    except Exception: return self.send_json(400, {"error": "bad request"})
+    try: m = mcimport()
+    except Exception as e: return self.send_json(200, {"error": str(e)})
+    if path == "/api/mc/scan":
+        src = os.path.expanduser(str(q.get("path", "")).strip().strip('"'))
+        if not src or not os.path.exists(src): return self.send_json(200, {"error": "That folder or zip wasn't found: " + (src or "(empty)")})
+        ok = mc_start("scan", lambda prog: {k: v for k, v in m.scan(src, q.get("name") or None, prog, viewer=q.get("viewer", True) is not False).items() if k != "sites"})
+    else:
+        try:
+            name = str(q["name"]); rect = [float(v) for v in q["rect"]][:4]
+            kw = dict(file=q.get("file") or None, sea_m=float(q.get("sea", 100)), vscale=float(q.get("vscale", 1)), trees=bool(q.get("trees", True)),
+                      peaks=bool(q.get("peaks", True)), peak_h=float(q.get("peakH", 220)), smooth=int(q.get("smooth", 1)))
+        except Exception as e: return self.send_json(400, {"error": "bad request: " + str(e)})
+        ok = mc_start("build", lambda prog: m.build(name, rect, progress=prog, **kw))
+    return self.send_json(200, {"ok": ok} if ok else {"error": "The converter is still busy with the last job."})
+Handler.mc_post = _mc_post
 
 def main():
     if not os.path.exists(os.path.join(CACHE, "terrain.bin")):

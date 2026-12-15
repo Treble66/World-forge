@@ -131,6 +131,21 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
   .outbtns { flex-direction: row; flex-wrap: wrap; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+
+/* Minecraft converter dialog */
+.mcdlg { width: min(940px, calc(100vw - 32px)); max-height: calc(100vh - 32px); border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--ink); padding: 18px 20px; }
+.mcdlg::backdrop { background: rgba(10, 14, 12, .55); }
+.mcdlg h2 { margin: 0 0 4px; font-family: var(--display); font-size: 20px; font-weight: 600; }
+.mcdlg .field { margin: 10px 0; }
+.mcprog { display: flex; gap: 10px; align-items: center; margin: 10px 0; font-size: 13px; }
+.mcprog .bar { flex: 0 0 220px; height: 8px; border-radius: 4px; background: var(--line); overflow: hidden; }
+.mcprog .bar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .3s; }
+.mcview { position: relative; background: var(--stage); border-radius: 8px; overflow: hidden; height: min(480px, 52vh); cursor: crosshair; touch-action: none; }
+.mcview canvas { display: block; width: 100%; height: 100%; }
+.mcopts { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; margin: 10px 0; }
+.mcopts input[type=number] { width: 100%; }
+.mcopts .chk { display: flex; gap: 6px; align-items: center; font-size: 13px; }
+#mcWorlds button { margin: 0 6px 6px 0; }
 </style>
 </head>
 <body>
@@ -209,6 +224,7 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
         <button id="loadBtn">Open a map file…</button>
         <button id="dungeonBtn">Dungeons…</button>
         <button id="buildingsBtn">Buildings…</button>
+        <button id="mcBtn" title="Make a map from a Minecraft Java world">Minecraft…</button>
         <button id="worldsBtn" title="Look round a whole big Minecraft world (desktop\worlds)">Big worlds…</button>
         <input type="file" id="fileIn" accept=".json,application/json" hidden>
       </div>
@@ -225,6 +241,34 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
   </section>
 </div>
 
+
+<dialog id="mcDlg" class="mcdlg" aria-labelledby="mcTitle">
+  <h2 id="mcTitle">Minecraft world to map</h2>
+  <div class="note">Reads a Java world, 1 block = 1 m, and builds a map from the part you choose. Its middle replaces the game's own 4 km of ground; anything beyond that becomes added land. Buildings aren't made of ground, so they're left out for now.</div>
+  <div class="field"><label class="label" for="mcPath">World folder or .zip on this computer</label>
+    <div class="inline"><input type="text" id="mcPath" placeholder="C:\Users\you\Downloads\bigmap\bigmap1" style="flex:1;min-width:0"><button class="primary" id="mcScanBtn">Read it</button></div>
+    <div class="note">Reading takes a while for a big world (about a second per 512 x 512 region on each core); it's kept, so it's only done once.</div>
+  </div>
+  <div class="field" id="mcWorldsF" hidden><span class="label">Worlds already read</span><div id="mcWorlds"></div></div>
+  <div class="mcprog" id="mcProg" hidden><div class="bar"><i id="mcBar"></i></div><span id="mcMsg"></span></div>
+  <div id="mcPick" hidden>
+    <div class="mcview" id="mcView"><canvas id="mcCv"></canvas></div>
+    <div class="note">Drag to choose the area. Wheel to zoom, right-drag to move. The dashed square is the game's 4 km; red dots are builds.</div>
+    <div class="mcopts">
+      <div class="field"><label class="label" for="mcX0">West x</label><input type="number" id="mcX0"></div>
+      <div class="field"><label class="label" for="mcZ0">North z</label><input type="number" id="mcZ0"></div>
+      <div class="field"><label class="label" for="mcX1">East x</label><input type="number" id="mcX1"></div>
+      <div class="field"><label class="label" for="mcZ1">South z</label><input type="number" id="mcZ1"></div>
+      <div class="field"><label class="label" for="mcName">Map name</label><input type="text" id="mcName" maxlength="60"></div>
+      <div class="field"><label class="label" for="mcSea">Sea level in game (m)</label><input type="number" id="mcSea" value="100" min="0" max="900"></div>
+      <label class="chk"><input type="checkbox" id="mcTrees" checked> Trees from its forests</label>
+      <label class="chk"><input type="checkbox" id="mcPeaks" checked> Rebuild tops cut off by the height limit</label>
+      <div class="field"><label class="label" for="mcPeakH">Rebuilt tops up to (m)</label><input type="number" id="mcPeakH" value="220" min="0" max="600"></div>
+    </div>
+    <div class="inline"><button class="primary" id="mcBuildBtn">Build the map</button><span class="note" id="mcInfo"></span></div>
+  </div>
+  <div class="inline" style="justify-content:flex-end;margin-top:12px"><button id="mcCloseBtn">Close</button></div>
+</dialog>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js"></script>
@@ -436,10 +480,7 @@ function shade(out, k, h, ny, d, gi, gj) {
     const n = MAINMACN, u = Math.min(n - 1, Math.floor(gi / (N - 1) * n)), v = n - 1 - Math.min(n - 1, Math.floor(gj / (N - 1) * n)), o = (v * n + u) * 4;
     const sl = 0.82 + 0.18 * Math.min(1, Math.max(0, (ny - 0.6) / 0.4));
     c = [MAINMAC[o] / 255 * sl, MAINMAC[o + 1] / 255 * sl, MAINMAC[o + 2] / 255 * sl];
-    const pk = Math.min(PG - 1, gj >> 1) * PG + Math.min(PG - 1, gi >> 1), L = pL[pk];
-    if (L !== 255 && PAINT_LAYERS[L]) { const w = pW[pk], lc = PAINT_LAYERS[L].color; c = c.map((x, q) => x * (1 - w) + lc[q] * w); }
-    out[k] = c[0]; out[k + 1] = c[1]; out[k + 2] = c[2]; return;
-  }
+  } else {
   if (TERR.useTex.value && h >= 6 && inMain(gi, gj)) {    // coloured per pixel in the shader: only shade slopes here
     const sl = 0.82 + 0.18 * Math.min(1, Math.max(0, (ny - 0.6) / 0.4)); out[k] = out[k + 1] = out[k + 2] = sl; return;
   }
@@ -447,7 +488,7 @@ function shade(out, k, h, ny, d, gi, gj) {
   if (ec) {                                  // added land with its own paint (from the map file): its colour, darker on slopes
     const sl = 0.82 + 0.18 * Math.min(1, Math.max(0, (ny - 0.6) / 0.4));
     c = [ec[0] * sl, ec[1] * sl, ec[2] * sl];
-  } else if (GC && h >= 6 && inMain(gi, gj)) {     // the ground's real colours (from the game's own paint), a little darker on slopes
+  } else if (GC && !MAINREP && h >= 6 && inMain(gi, gj)) {     // the ground's real colours (from the game's own paint), a little darker on slopes
     const u = Math.min(GCW - 1, Math.max(0, Math.floor(gi / (N - 1) * GCW))), v = Math.min(GCW - 1, Math.max(0, Math.floor(gj / (N - 1) * GCW))), o = (v * GCW + u) * 4;
     const sl = 0.82 + 0.18 * Math.min(1, Math.max(0, (ny - 0.6) / 0.4));
     c = [GC[o] / 255 * sl, GC[o + 1] / 255 * sl, GC[o + 2] / 255 * sl];
@@ -460,6 +501,7 @@ function shade(out, k, h, ny, d, gi, gj) {
     for (let q = 0; q < 3; q++) c[q] = c[q] * (1 - dirt) + C.dirt[q] * dirt;
     for (let q = 0; q < 3; q++) c[q] = c[q] * (1 - steep) + C.rock[q] * steep;
     if (h > 650) { const s = Math.min(1, (h - 650) / 120) * Math.max(0, ny - 0.6) / 0.4; for (let q = 0; q < 3; q++) c[q] = c[q] * (1 - s) + C.snow[q] * s; }
+  }
   }
   if (gi != null && inMain(gi, gj)) {        // painted ground on top
     const pk = Math.min(PG - 1, gj >> 1) * PG + Math.min(PG - 1, gi >> 1), L = pL[pk];
@@ -1761,6 +1803,113 @@ $('dungeonBtn').onclick = async () => {
   $('saveBtn').click(); await new Promise(r => setTimeout(r, 400));
   location.href = 'dungeon.html?map=' + encodeURIComponent(fileName());
 };
+
+// ================================================================ Minecraft converter dialog (mcimport.py on the WorldForge side)
+const MC = { world: null, img: null, view: { x: 0, y: 0, s: 1 }, rect: null, drag: null, poll: null };
+function mcMsg(t, cls) { $('mcProg').hidden = false; $('mcMsg').textContent = t; $('mcMsg').className = cls || ''; }
+async function mcRefreshWorlds(pick) {
+  let list = []; try { list = await fetch('/api/mc/worlds').then(r => r.json()); } catch {}
+  if (list.error) { mcMsg(list.error, 'err'); list = []; }
+  $('mcWorldsF').hidden = !list.length; const box = $('mcWorlds'); box.innerHTML = '';
+  for (const w of list) {
+    const b = document.createElement('button'); b.className = 'small';
+    b.textContent = (w.title || w.name) + ' · ' + Math.round((w.rx1 - w.rx0 + 1) * 0.512) + ' x ' + Math.round((w.rz1 - w.rz0 + 1) * 0.512) + ' km';
+    b.onclick = () => mcOpenWorld(w.name); box.append(b);
+  }
+  if (pick) mcOpenWorld(pick); else if (list.length === 1 && !MC.world) mcOpenWorld(list[0].name);
+}
+async function mcOpenWorld(name) {
+  const info = await fetch('/mc/' + encodeURIComponent(name) + '/info.json').then(r => r.json());
+  const img = new Image(); img.src = '/mc/' + encodeURIComponent(name) + '/overview.png?' + Date.now();
+  await img.decode().catch(() => {});
+  MC.world = info; MC.img = img; $('mcPick').hidden = false;
+  $('mcName').value = info.title || info.name;
+  const L = info.land || [info.rx0 * 512, info.rz0 * 512, info.rx1 * 512 + 512, info.rz1 * 512 + 512];
+  const cx = (L[0] + L[2]) / 2, cz = (L[1] + L[3]) / 2, hw = Math.min(3072, (L[2] - L[0]) / 2), hh = Math.min(3072, (L[3] - L[1]) / 2);
+  MC.rect = [Math.round(cx - hw), Math.round(cz - hh), Math.round(cx + hw), Math.round(cz + hh)];
+  mcFit(); mcRectToInputs(); mcDraw();
+}
+function mcFit() {
+  const cv = $('mcCv'), r = cv.getBoundingClientRect(), w = MC.world; cv.width = r.width * devicePixelRatio; cv.height = r.height * devicePixelRatio;
+  const W = (w.rx1 - w.rx0 + 1) * 512, H = (w.rz1 - w.rz0 + 1) * 512, s = Math.min(cv.width / W, cv.height / H);
+  MC.view = { s, x: w.rx0 * 512 - (cv.width / s - W) / 2, y: w.rz0 * 512 - (cv.height / s - H) / 2 };   // screen px = (mc - x) * s
+}
+function mcDraw() {
+  const cv = $('mcCv'), c = cv.getContext('2d'), v = MC.view, w = MC.world; if (!w) return;
+  c.fillStyle = '#15191b'; c.fillRect(0, 0, cv.width, cv.height);
+  c.imageSmoothingEnabled = v.s * 8 < 2;
+  if (MC.img && MC.img.width) c.drawImage(MC.img, (w.rx0 * 512 - v.x) * v.s, (w.rz0 * 512 - v.y) * v.s, MC.img.width * 8 * v.s, MC.img.height * 8 * v.s);
+  c.fillStyle = '#ff4b3a';
+  for (const st of w.sites || []) { const x = ((st.mc_x[0] + st.mc_x[1]) / 2 - v.x) * v.s, y = ((st.mc_z[0] + st.mc_z[1]) / 2 - v.y) * v.s; c.beginPath(); c.arc(x, y, Math.max(2, Math.min(6, Math.sqrt(st.blocks) / 60)) * devicePixelRatio, 0, 7); c.fill(); }
+  if (w.spawn) { c.strokeStyle = '#fff'; c.lineWidth = 2; const x = (w.spawn[0] - v.x) * v.s, y = (w.spawn[2] - v.y) * v.s; c.beginPath(); c.moveTo(x - 6, y); c.lineTo(x + 6, y); c.moveTo(x, y - 6); c.lineTo(x, y + 6); c.stroke(); }
+  const R = MC.rect; if (!R) return;
+  const X = x => (x - v.x) * v.s, Y = z => (z - v.y) * v.s;
+  c.fillStyle = 'rgba(0,0,0,.45)'; c.beginPath(); c.rect(0, 0, cv.width, cv.height); c.rect(X(R[2]), Y(R[1]), X(R[0]) - X(R[2]), Y(R[3]) - Y(R[1])); c.fill('evenodd');
+  c.strokeStyle = '#fff'; c.lineWidth = 2 * devicePixelRatio; c.setLineDash([]); c.strokeRect(X(R[0]), Y(R[1]), X(R[2]) - X(R[0]), Y(R[3]) - Y(R[1]));
+  const cx = (R[0] + R[2]) / 2, cz = (R[1] + R[3]) / 2;
+  c.strokeStyle = '#ffd54a'; c.setLineDash([8 * devicePixelRatio, 6 * devicePixelRatio]); c.strokeRect(X(cx - 2048), Y(cz - 2048), 4096 * v.s, 4096 * v.s); c.setLineDash([]);
+  const outside = Math.max(0, (R[2] - R[0]) * (R[3] - R[1]) - Math.min(4096, R[2] - R[0]) * Math.min(4096, R[3] - R[1]));
+  const tiles = Math.ceil(outside / 512 / 512);
+  $('mcInfo').textContent = `${((R[2] - R[0]) / 1000).toFixed(1)} x ${((R[3] - R[1]) / 1000).toFixed(1)} km` + (tiles ? ` · up to ${tiles} added-land tiles (open sea is skipped)` : '') + ` · map file about ${Math.round(17 + tiles * 0.3)} MB`;
+}
+function mcRectToInputs() { const R = MC.rect; ['mcX0', 'mcZ0', 'mcX1', 'mcZ1'].forEach((k, i) => $(k).value = R[i]); }
+for (const k of ['mcX0', 'mcZ0', 'mcX1', 'mcZ1']) $(k).onchange = () => { MC.rect = ['mcX0', 'mcZ0', 'mcX1', 'mcZ1'].map(q => Math.round(+$(q).value)); mcDraw(); };
+(() => {
+  const cv = $('mcCv'), at = e => { const r = cv.getBoundingClientRect(), v = MC.view; return [((e.clientX - r.left) * devicePixelRatio) / v.s + v.x, ((e.clientY - r.top) * devicePixelRatio) / v.s + v.y]; };
+  cv.oncontextmenu = e => e.preventDefault();
+  cv.onpointerdown = e => { if (!MC.world) return; cv.setPointerCapture(e.pointerId); MC.drag = { pan: e.button !== 0, start: at(e), sx: e.clientX, sy: e.clientY, v: { ...MC.view } }; };
+  cv.onpointermove = e => {
+    const d = MC.drag; if (!d) return;
+    if (d.pan) { MC.view.x = d.v.x - (e.clientX - d.sx) * devicePixelRatio / d.v.s; MC.view.y = d.v.y - (e.clientY - d.sy) * devicePixelRatio / d.v.s; }
+    else { const p = at(e); MC.rect = [Math.round(Math.min(d.start[0], p[0])), Math.round(Math.min(d.start[1], p[1])), Math.round(Math.max(d.start[0], p[0])), Math.round(Math.max(d.start[1], p[1]))]; mcRectToInputs(); }
+    mcDraw();
+  };
+  cv.onpointerup = () => { const d = MC.drag; MC.drag = null; if (d && !d.pan && MC.rect && (MC.rect[2] - MC.rect[0] < 64 || MC.rect[3] - MC.rect[1] < 64)) { const [x, z] = d.start; MC.rect = [Math.round(x - 2048), Math.round(z - 2048), Math.round(x + 2048), Math.round(z + 2048)]; mcRectToInputs(); mcDraw(); } };
+  cv.onwheel = e => { e.preventDefault(); const p = at(e), k = Math.exp(-e.deltaY * 0.0015), v = MC.view; v.s *= k; v.x = p[0] - (p[0] - v.x) / k; v.y = p[1] - (p[1] - v.y) / k; mcDraw(); };
+  addEventListener('resize', () => { if ($('mcDlg').open && MC.world) { const v = MC.view, cv2 = $('mcCv'), r = cv2.getBoundingClientRect(); cv2.width = r.width * devicePixelRatio; cv2.height = r.height * devicePixelRatio; mcDraw(); } });
+})();
+function mcPoll() {
+  clearInterval(MC.poll);
+  MC.poll = setInterval(async () => {
+    let j; try { j = await fetch('/api/mc/job').then(r => r.json()); } catch { mcMsg('WorldForge isn\u2019t answering. Is its window still open?', 'err'); clearInterval(MC.poll); return; }
+    $('mcBar').style.width = (j.total ? 100 * j.done / j.total : (j.state === 'done' ? 100 : 5)) + '%';
+    if (j.state === 'running') { mcMsg(j.msg); return; }
+    clearInterval(MC.poll); $('mcScanBtn').disabled = $('mcBuildBtn').disabled = false;
+    if (j.state === 'error') { mcMsg('That didn\u2019t work: ' + j.error, 'err'); return; }
+    if (j.state !== 'done') return;
+    if (j.kind === 'scan') { mcMsg(`Read ${j.result.regions} regions.` + (j.result.errors ? ` ${j.result.errors} couldn\u2019t be read and are left empty.` : '') + ' Choose the area below.'); mcRefreshWorlds(j.result.name); }
+    else {
+      const r = j.result; mcMsg(`Built ${r.file}: ${r.tiles} added-land tiles, ${r.trees} tree spawners, ${(r.kb / 1024).toFixed(1)} MB. Opening it…`);
+      try { loadMap(await fetch('/api/maps/' + encodeURIComponent(r.file)).then(x => x.json())); refreshSaved(); $('mcDlg').close(); setStatus('Opened ' + r.file + ', made from Minecraft. It\u2019s already saved in the maps folder.', 'ok'); $('wholeBtn').click(); }
+      catch (e) { mcMsg('The map was built but didn\u2019t open: ' + e.message, 'err'); }
+    }
+  }, 800);
+}
+async function mcPost(url, body) {
+  $('mcScanBtn').disabled = $('mcBuildBtn').disabled = true;
+  try {
+    const j = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then(r => r.json());
+    if (j.error) { mcMsg(j.error, 'err'); $('mcScanBtn').disabled = $('mcBuildBtn').disabled = false; return; }
+    $('mcBar').style.width = '2%'; mcMsg('Starting…'); mcPoll();
+  } catch (e) { mcMsg('WorldForge isn\u2019t answering: ' + e.message, 'err'); $('mcScanBtn').disabled = $('mcBuildBtn').disabled = false; }
+}
+$('mcBtn').onclick = async () => {
+  try { $('mcPath').value = localStorage.getItem('worldforge.mcpath') || ''; } catch {}
+  $('mcDlg').showModal(); await mcRefreshWorlds();
+  try { const j = await fetch('/api/mc/job').then(r => r.json()); if (j.state === 'running') { $('mcScanBtn').disabled = $('mcBuildBtn').disabled = true; mcPoll(); } } catch {}
+  if (MC.world) { mcFit(); mcDraw(); }
+};
+$('mcCloseBtn').onclick = () => $('mcDlg').close();
+$('mcScanBtn').onclick = () => {
+  const path = $('mcPath').value.trim().replace(/^"|"$/g, ''); if (!path) { mcMsg('Paste the path of the world folder (the one with level.dat and a region folder) or a .zip of it.', 'err'); return; }
+  try { localStorage.setItem('worldforge.mcpath', path); } catch {}
+  mcPost('/api/mc/scan', { path });
+};
+$('mcBuildBtn').onclick = () => {
+  if (!MC.world || !MC.rect) return;
+  mcPost('/api/mc/build', { name: MC.world.name, rect: MC.rect, file: $('mcName').value.trim(), sea: +$('mcSea').value || 100,
+    trees: $('mcTrees').checked, peaks: $('mcPeaks').checked, peakH: +$('mcPeakH').value || 0 });
+};
 $('worldsBtn').onclick = async () => { $('saveBtn').click(); await new Promise(r => setTimeout(r, 400)); location.href = 'worldview.html'; };
 $('buildingsBtn').onclick = async () => { $('saveBtn').click(); await new Promise(r => setTimeout(r, 400)); location.href = 'buildings.html'; };
 $('fileIn').onchange = async () => {
@@ -1783,12 +1932,15 @@ function afterChange() {
   const dabs = strokes.reduce((a, s) => a + s.pts.length, 0);
   const sp = objects.filter(o => o.kind !== 'scenery' && isSpawner(o.prefab)).length;
   const scn = objects.filter(o => o.kind === 'scenery').length;
-  const size = JSON.stringify(mapFile()).length;
+  const json = JSON.stringify(mapFile()), size = json.length;
   $('stats').innerHTML = '';
   for (const [k, v] of [['Dungeons', dungeons ? dungeons.length : 0], ['Sea level', SEA.level == null ? 'none' : SEA.level + ' m'], ['Brush strokes', strokes.length], ['Paint strokes', paintStrokes.length], ['Land added', exts.size ? exts.size * 0.25 + ' km²' : 'none'], ['Brush dabs', dabs], ['Spawners', sp], ['Other things', objects.length - sp - scn], ['Map pieces placed', scn], ['Map pieces removed', removed.size], ['File size', size > 1e6 ? (size / 1e6).toFixed(1) + ' MB' : Math.ceil(size / 1024) + ' KB']]) {
     const s = document.createElement('span'); const b = document.createElement('b'); b.textContent = v; s.append(k + ' ', b); $('stats').append(s);
   }
-  try { localStorage.setItem('worldforge.draft', JSON.stringify(mapFile())); } catch {}
+  try { localStorage.setItem('worldforge.draft', json); }
+  catch {                                   // too big for the browser (a whole replaced ground): remember which saved map it is instead
+    try { localStorage.setItem('worldforge.draft', JSON.stringify({ format: 'worldforge-map', reopen: fileName() })); } catch {}
+  }
 }
 $('mapName').oninput = afterChange; $('mapUrl').oninput = afterChange;
 
@@ -1998,7 +2150,8 @@ async function boot() {
   setTool('raise');
   await loadPrefabIndex(); await loadSceneryIndex(); await loadGround(); renderPaintLayers();
   let draft = null; try { draft = JSON.parse(localStorage.getItem('worldforge.draft') || 'null'); } catch {}
-  if (draft && (draft.terrain?.extend?.tiles?.length || draft.terrain?.strokes?.length || draft.terrain?.paint?.strokes?.length || draft.objects?.length || draft.scenery?.length || draft.remove?.length)) { try { loadMap(draft); setStatus('Picked up where you left off.', 'ok'); } catch {} }
+  if (draft && draft.reopen) { try { draft = await fetch('/api/maps/' + encodeURIComponent(draft.reopen)).then(r => r.ok ? r.json() : null); } catch { draft = null; } }
+  if (draft && (draft.terrain?.main || draft.terrain?.extend?.tiles?.length || draft.terrain?.strokes?.length || draft.terrain?.paint?.strokes?.length || draft.objects?.length || draft.scenery?.length || draft.remove?.length)) { try { loadMap(draft); setStatus('Picked up where you left off.', 'ok'); } catch {} }
   else afterChange();
   renderPrefabs(); renderSide();
   goTo(...TOWN, 700);

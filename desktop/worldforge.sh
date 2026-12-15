@@ -66,4 +66,5 @@ if [ ! -f cache/ground/index.json ] && [ -n "$GAME" ]; then
   echo "Adding the ground's paint layers to the cache (one time)..."
   "$PY" build_cache.py --ground-only "$GAME"
 fi
+"$PY" -c "import numpy" 2>/dev/null || "$PY" -m pip install --user numpy
 exec "$PY" serve.py
