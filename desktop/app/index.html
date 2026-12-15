@@ -1877,7 +1877,7 @@ function mcPoll() {
     clearInterval(MC.poll); $('mcScanBtn').disabled = $('mcBuildBtn').disabled = false;
     if (j.state === 'error') { mcMsg('That didn\u2019t work: ' + j.error, 'err'); return; }
     if (j.state !== 'done') return;
-    if (j.kind === 'scan') { mcMsg(`Read ${j.result.regions} regions.` + (j.result.errors ? ` ${j.result.errors} couldn\u2019t be read and are left empty.` : '') + ' Choose the area below.'); mcRefreshWorlds(j.result.name); }
+    if (j.kind === 'scan') { mcMsg(`Read ${j.result.regions} regions.` + (j.result.errors ? ` ${j.result.errors} couldn\u2019t be read and are left empty.` : '') + (j.result.leftOut ? ` ${j.result.leftOut} far-off ones (places someone flew or teleported to) are left out.` : '') + ' Choose the area below.'); mcRefreshWorlds(j.result.name); }
     else {
       const r = j.result; mcMsg(`Built ${r.file}: ${r.tiles} added-land tiles, ${r.trees} tree spawners, ${(r.kb / 1024).toFixed(1)} MB. Opening it…`);
       try { loadMap(await fetch('/api/maps/' + encodeURIComponent(r.file)).then(x => x.json())); refreshSaved(); $('mcDlg').close(); setStatus('Opened ' + r.file + ', made from Minecraft. It\u2019s already saved in the maps folder.', 'ok'); $('wholeBtn').click(); }

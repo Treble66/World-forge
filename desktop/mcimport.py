@@ -348,6 +348,9 @@ def scan(src, name=None, progress=print, workers=None, viewer=True):
         out = os.path.join(rdir, f'{rx}_{rz}.npz')
         if os.path.exists(out) and os.path.getmtime(out) >= (os.path.getmtime(p) if not e else 0): continue
         todo.append((rx, rz, p, e, out))
+    keep, far = main_part([(t[0], t[1]) for t in todo] + [(r[0], r[1]) for r in regs])
+    if far: progress(f'Leaving out {sum(map(len, far))} regions far from the rest of the world (places someone flew or teleported to)', 0, 1)
+    regs = [r for r in regs if (r[0], r[1]) in keep]; todo = [t for t in todo if (t[0], t[1]) in keep]
     total = len(regs); done = total - len(todo); errs = 0
     progress(f'Reading {total} regions ({done} already read)', done, total)
     workers = workers or max(1, (os.cpu_count() or 2) - 1)
@@ -379,12 +382,40 @@ def region_files(name):
     for f in os.listdir(rdir):
         m = re.match(r'(-?\d+)_(-?\d+)\.npz$', f)
         if m and os.path.getsize(os.path.join(rdir, f)) > 0: files[(int(m[1]), int(m[2]))] = os.path.join(rdir, f)
-    return files
+    keep, far = main_part(files)
+    return {k: v for k, v in files.items() if k in keep}
+
+def main_part(keys, gap=8, reach=32):
+    """The world's main body: the biggest group of regions (neighbours up to 'gap' regions apart) plus any group within 'reach'
+    regions of it. Far-off spots someone flew or teleported to (10 million blocks out) would otherwise make the world huge."""
+    keys = set(keys); left = set(keys); groups = []
+    cell = collections.defaultdict(list)
+    for k in keys: cell[(k[0] // gap, k[1] // gap)].append(k)
+    while left:
+        k0 = left.pop(); g = [k0]; stack = [k0]
+        while stack:
+            x, z = stack.pop()
+            for cx in range(x // gap - 1, x // gap + 2):
+                for cz in range(z // gap - 1, z // gap + 2):
+                    for k in cell.get((cx, cz), ()):
+                        if k in left and abs(k[0] - x) <= gap and abs(k[1] - z) <= gap: left.discard(k); g.append(k); stack.append(k)
+        groups.append(g)
+    groups.sort(key=len, reverse=True)
+    if not groups: return set(), []
+    main = set(groups[0]); x0 = min(k[0] for k in main); x1 = max(k[0] for k in main); z0 = min(k[1] for k in main); z1 = max(k[1] for k in main)
+    far = []
+    for g in groups[1:]:
+        gx0 = min(k[0] for k in g); gx1 = max(k[0] for k in g); gz0 = min(k[1] for k in g); gz1 = max(k[1] for k in g)
+        if gx0 >= x0 - reach and gx1 <= x1 + reach and gz0 >= z0 - reach and gz1 <= z1 + reach: main.update(g)
+        else: far.append(g)
+    return main, far
 
 def preview(name, info):
     """overview.png (8 m a pixel), builds list, sea level -> meta"""
     files = region_files(name)
     if not files: raise RuntimeError('No region could be read.')
+    allr = [k for k in (re.match(r'(-?\d+)_(-?\d+)\.npz$', f) for f in os.listdir(os.path.join(MC_CACHE, name, 'regions'))) if k]
+    left_out = len(allr) - len(files)
     RX0 = min(k[0] for k in files); RZ0 = min(k[1] for k in files); RX1 = max(k[0] for k in files); RZ1 = max(k[1] for k in files)
     W, H = (RX1 - RX0 + 1) * 64, (RZ1 - RZ0 + 1) * 64
     hh = np.full((H, W), np.nan, np.float32); cc = np.full((H, W, 3), 24, np.float32); bb = np.zeros((H, W), np.int32)
@@ -422,7 +453,7 @@ def preview(name, info):
     sites = sorted((s for s in sites if s['blocks'] >= 300), key=lambda s: -s['blocks'])[:400]
     land = np.argwhere(~np.isnan(hh) & (hh > sea + 1))
     return {'name': name, 'title': info.get('name') or name, 'spawn': info.get('spawn'), 'rx0': RX0, 'rz0': RZ0, 'rx1': RX1, 'rz1': RZ1,
-            'px': 8, 'width': W, 'height': H, 'sea': sea, 'regions': len(files), 'sites': sites,
+            'px': 8, 'width': W, 'height': H, 'sea': sea, 'regions': len(files), 'leftOut': left_out, 'sites': sites,
             'land': ([int(RX0 * 512 + land[:, 1].min() * 8), int(RZ0 * 512 + land[:, 0].min() * 8),
                       int(RX0 * 512 + land[:, 1].max() * 8 + 8), int(RZ0 * 512 + land[:, 0].max() * 8 + 8)] if len(land) else None)}
 
