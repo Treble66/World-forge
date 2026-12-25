@@ -542,6 +542,11 @@ const MODDED = {
 };
 // ---- structures after the game's own (the mod's "structures" list): real shapes from structures.b64.txt, coloured from the game's textures
 const STRUCTS = [["gateway","Broken gateway","Ruins"],["colonnade","Pillared walk","Ruins"],["roundtower","Round tower","Ruins"],["climbtower","Climbing tower","Ruins"],["temple","Pillared temple","Ruins"],["needle","Needle","Ruins"],["starcircle","Star circle","Ruins"],["stonebridge","Stone bridge","Ruins"],["brokenbridge","Broken bridge","Ruins"],["keep","Old keep","Ruins"],["stage","Sunken stage","Ruins"],["basin","Spring basin","Ruins"],["aqueduct","Aqueduct","Ruins"],["hall","Roofless hall","Ruins"],["waystone","Waystone","Ruins"],["mausoleum","Mausoleum","Ruins"],["claws","Crystal claws","Ruins"],["twingate","Twin-towered gate","Ruins"],["wall_long","Long wall","Ruins"],["wall_corner","Wall corner","Ruins"],["wall_low","Low wall","Ruins"],["stairway","Stair to nowhere","Ruins"],["hebtower","Hebios watchtower","Hebios"],["hebgate","Hebios gate","Hebios"],["hebwall","Palisade","Hebios"],["hebspikes","Spike barricade","Hebios"],["longhouse","Hebios longhouse","Hebios"],["lookout","Lookout platform","Hebios"],["hebarch","Hebios archway","Hebios"],["stilthut","Fishing hut","Hebios"],["yard","Training yard","Hebios"],["hebcamp","Hebios camp","Hebios"],["ropebridge","Rope bridge","Hebios"],["crowsnest","Crow's nest","Hebios"],["hebshrine","Little shrine","Hebios"],["scaffold","Scaffold tower","Timber"],["minehead","Mine headframe","Timber"],["minemouth","Mine mouth","Timber"],["crane","Jib crane","Timber"],["jetty","Timber jetty","Timber"],["trestle","Trestle bridge","Timber"],["bellpost","Bell post","Timber"],["loading","Loading stage","Timber"],["orecart","Ore cart","Timber"],["wagon","Timber wagon","Timber"],["windmill","Windmill","Town"],["lighthouse","Lighthouse","Town"],["barn","Barn","Town"],["guardtower","Guard tower","Town"],["watermill","Water mill","Town"],["stall","Market stall","Town"],["chapel","Roadside chapel","Town"],["mrkgate","MRK gate","MRK"],["engine","MRK engine","MRK"],["walkway","MRK walkway","MRK"],["furnace","MRK furnace","MRK"],["mrkring","MRK ring","MRK"],["mrklamps","MRK lamps","MRK"]];
+// ---- chests with random things in them: saved among the map's objects, with "loot"
+const CHESTS = [['wood', 'Loot chest', 63826, 'Storage_Chest', 'The game’s own chest'], ['ruin', 'Ruin chest', 64290, 'Ruin_Chest', 'A stone chest of our own'], ['mrk', 'MRK chest', 64291, 'MRK_Chest', 'A chest of MRK plate of our own']];
+for (const [k, title, hash, pre, what] of CHESTS) MODDED['lc_' + k] = { name: title, type: 'lootchest', loot: k, hash, pre, family: 'Chests',
+  parts: () => k === 'wood' ? [['Storage_Chest', 0, 0, 0, 0, 1, '', 'bottom']] : [], extra: g => { if (k !== 'wood') for (const p of ['chest_' + k, 'chest_' + k + '_lid']) { const m = structureMesh(p); if (m) g.add(m); } },
+  note: what + ', with random things in it that suit the place. It fills again some hours after it’s been emptied. (A Hebios Storage Chest from the list of objects fills itself.) Needs Tales Untold 0.62.0 or newer on the server and for every player.' };
 let ST = null, STBUF = null; const stGeo = {};
 for (const [k, title, family] of STRUCTS) MODDED['st_' + k] = { name: title, type: 'structure', struct: k, family, parts: [], extra: g => { const m = structureMesh(k); if (m) g.add(m); },
   note: 'A structure of our own after the game’s (' + family + '), built in game with the game’s own textures. It’s solid, and its ladders can be climbed. Needs Tales Untold 0.62.0 or newer on the server and for every player.' };
@@ -920,7 +925,7 @@ function renderModded(box) {
   const q = $('prefabSearch').value.trim().toLowerCase(); let fam = null;
   for (const [k, d] of Object.entries(MODDED)) {
     if (q && !(d.name + ' ' + (d.family || '')).toLowerCase().includes(q)) continue;
-    if (d.family && d.family !== fam) { fam = d.family; const h = document.createElement('div'); h.className = 'note'; h.style.margin = '8px 0 2px'; h.textContent = 'Structures: ' + ({ Ruins: 'Old ruins', Hebios: 'Hebios', Timber: 'Timber', Town: 'Town', MRK: 'MRK metal' }[fam] || fam); box.append(h); }
+    if (d.family && d.family !== fam) { fam = d.family; const h = document.createElement('div'); h.className = 'note'; h.style.margin = '8px 0 2px'; h.textContent = fam === 'Chests' ? 'Chests with random loot' : 'Structures: ' + ({ Ruins: 'Old ruins', Hebios: 'Hebios', Timber: 'Timber', Town: 'Town', MRK: 'MRK metal' }[fam] || fam); box.append(h); }
     const r = document.createElement('div'); r.className = 'row' + (state.place && state.place.mod === k ? ' sel' : ''); r.tabIndex = 0;
     const dot = document.createElement('span'); dot.className = 'dot item';
     const t = document.createElement('span'); t.className = 'nm'; t.textContent = d.name;
@@ -974,6 +979,16 @@ function renderSide() {
   if (o.kind === 'modded') {
     const d = MODDED[o.mod];
     const n = document.createElement('p'); n.className = 'note'; n.textContent = d.note; side.append(n);
+    if (d.struct === 'mrkring') {
+      const g3 = document.createElement('div'); g3.className = 'xyz';
+      g3.append(lab('Link number'), num(o.link ?? 0, v => { o.link = Math.max(0, Math.min(999, Math.round(v))); touch(); }, 1)); side.append(g3);
+      const f = document.createElement('div'); f.className = 'field'; const l1 = document.createElement('label'); l1.className = 'note'; l1.htmlFor = 'ringLabel'; l1.textContent = 'What it says above it';
+      const inp = document.createElement('input'); inp.type = 'text'; inp.id = 'ringLabel'; inp.maxLength = 40; inp.placeholder = 'To the lighthouse'; inp.value = o.label || ''; inp.onchange = () => { o.label = inp.value.trim(); touch(); }; f.append(l1, inp); side.append(f);
+      const same = objects.filter(q => q !== o && q.kind === 'modded' && MODDED[q.mod].struct === 'mrkring' && o.link && q.link === o.link), n2 = document.createElement('p'); n2.className = 'note';
+      n2.textContent = !o.link ? 'Link 0: just a ring full of light. Give two rings the same number and they become one doorway: you see the other place through it and walk straight in. (7 is taken by the way between the mainland and the island.)'
+        : o.link === 7 ? '7 is taken by the way between the mainland and the island. Pick another number.' : same.length === 0 ? `No other ring has link ${o.link} yet: place another one with the same number.` : `Leads to the ring at ${same[0].x.toFixed(0)}, ${same[0].z.toFixed(0)}` + (same.length > 1 ? ', and on to the others in turn.' : ' (and back).');
+      side.append(n2);
+    }
     if (d.type === 'shrine') {
       const f = document.createElement('div'); f.className = 'field';
       const l1 = document.createElement('label'); l1.className = 'note'; l1.htmlFor = 'shrineSel'; l1.textContent = 'Shrine (its colour)';
@@ -1097,21 +1112,27 @@ $('gridBtn').onclick = toggleGrid;
 $('diffBtn').onclick = () => { state.diff = !state.diff; $('diffBtn').setAttribute('aria-pressed', String(state.diff)); refresh(0, N - 1, 0, N - 1); };
 
 // ================================================================ map file
+// whatever a map holds that this editor doesn't know stays with the thing it belongs to
+const restOf = (o, known) => { const q = {}; for (const k in o || {}) if (!known.includes(k)) q[k] = o[k]; return Object.keys(q).length ? { rest: q } : {}; };
+const KNOWN_OBJ = ['prefab', 'hash', 'pos', 'ground', 'dy', 'yaw', 'scale', 'string', 'group', 'creature', 'max', 'respawnMinutes', 'loot'], KNOWN_MOD = ['type', 'pos', 'ground', 'dy', 'yaw', 'tier', 'shrine', 'colour', 'link'], KNOWN_ST = ['name', 'pos', 'ground', 'dy', 'yaw', 'link', 'label'];
+const KNOWN_MAP = ['format', 'version', 'name', 'url', 'terrain', 'structures', 'modded', 'objects', 'notes'];
+let mapRest = {};
 function mapFile() {
   return {
-    format: 'worldforge-map', version: 1,
+    ...(mapRest.rest || {}), format: 'worldforge-map', version: 1,
     name: $('mapName').value.trim() || 'Untitled map', url: $('mapUrl').value.trim(),
     terrain: { base: 'MasterTerrainData', origin: [ORIGIN, ORIGIN], size: 4096, heightMax: HMAX,
       strokes: strokes.map(s => ({ op: s.op, r: s.r, s: s.s, k: s.k, t: s.t, pts: s.pts })), ...(SEA.level != null ? { sea: { level: SEA.level } } : {}) },
     ...(objects.some(o => o.kind === 'modded' && MODDED[o.mod].struct) ? { structures: objects.filter(o => o.kind === 'modded' && MODDED[o.mod].struct).map(o => (
-      { name: MODDED[o.mod].struct, pos: [o.x, +objY(o).toFixed(2), o.z], ground: !!o.ground, dy: o.dy || 0, yaw: o.yaw || 0 })) } : {}),
-    modded: objects.filter(o => o.kind === 'modded' && !MODDED[o.mod].struct).map(o => {
-      const d = MODDED[o.mod]; const r = { type: d.type, pos: [o.x, +objY(o).toFixed(2), o.z], ground: !!o.ground, dy: o.dy || 0, yaw: o.yaw || 0 };
+      { name: MODDED[o.mod].struct, pos: [o.x, +objY(o).toFixed(2), o.z], ground: !!o.ground, dy: o.dy || 0, yaw: o.yaw || 0, ...(o.link ? { link: o.link } : {}), ...(o.label ? { label: o.label } : {}), ...(o.rest || {}) })) } : {}),
+    modded: objects.filter(o => o.kind === 'modded' && !MODDED[o.mod].struct && MODDED[o.mod].type !== 'lootchest').map(o => {
+      const d = MODDED[o.mod]; const r = { ...(o.rest || {}), type: d.type, pos: [o.x, +objY(o).toFixed(2), o.z], ground: !!o.ground, dy: o.dy || 0, yaw: o.yaw || 0 };
       if (d.type === 'shrine') { const i = Math.max(0, SHRINES.findIndex(s => s[0] === o.shrine)); Object.assign(r, { tier: d.tier, shrine: SHRINES[i][0], colour: i, link: o.link ?? 0 }); }
       return r;
     }),
-    objects: objects.filter(o => o.kind !== 'modded').map(o => {
-      const r = { prefab: o.prefab, hash: o.hash, pos: [o.x, +objY(o).toFixed(2), o.z], ground: !!o.ground, dy: o.dy || 0, yaw: o.yaw || 0, scale: o.scale ?? 1 };
+    objects: objects.filter(o => (o.kind !== 'modded' || MODDED[o.mod].type === 'lootchest')).map(o => {
+      if (o.kind === 'modded') { const d = MODDED[o.mod]; return { ...(o.rest || {}), prefab: d.pre, hash: d.hash, pos: [o.x, +objY(o).toFixed(2), o.z], ground: !!o.ground, dy: o.dy || 0, yaw: o.yaw || 0, scale: 1, loot: d.loot, ...(o.group ? { group: o.group } : {}) }; }
+      const r = { ...(o.rest || {}), prefab: o.prefab, hash: o.hash, pos: [o.x, +objY(o).toFixed(2), o.z], ground: !!o.ground, dy: o.dy || 0, yaw: o.yaw || 0, scale: o.scale ?? 1 };
       if (o.string) r.string = o.string;
       if (o.group) r.group = o.group;
       if (isSpawner(o.prefab)) Object.assign(r, { creature: o.creature || '', max: o.max ?? 3, respawnMinutes: o.respawnMinutes ?? 10 });
@@ -1123,20 +1144,21 @@ function mapFile() {
 let mapNotes = null;
 function loadMap(m) {
   if (!m || m.format !== 'worldforge-map') throw new Error('This isn’t a WorldForge map file.');
-  mapNotes = m.notes || null;
+  mapNotes = m.notes || null; mapRest = restOf(m, KNOWN_MAP);
   setSea(m.terrain?.sea && m.terrain.sea.level != null ? m.terrain.sea.level : null);
   strokes = (m.terrain?.strokes || []).map(s => ({ op: s.op, r: +s.r, s: +s.s, k: +s.k, t: +s.t, pts: (s.pts || []).map(p => [+p[0], +p[1]]) }));
   objects = (m.objects || []).map(o => ({ id: uid++, prefab: o.prefab, hash: o.hash, x: o.pos[0], y: o.pos[1], z: o.pos[2], ground: !!o.ground, dy: o.dy || 0, yaw: o.yaw || 0, scale: o.scale ?? 1,
-    ...(o.string ? { string: o.string } : {}), ...(o.group ? { group: o.group } : {}), ...(o.creature != null ? { creature: o.creature, max: o.max, respawnMinutes: o.respawnMinutes } : {}) }));
+    ...(o.string ? { string: o.string } : {}), ...(o.group ? { group: o.group } : {}), ...(o.creature != null ? { creature: o.creature, max: o.max, respawnMinutes: o.respawnMinutes } : {}), ...restOf(o, KNOWN_OBJ),
+    ...(o.loot && MODDED['lc_' + o.loot] ? { kind: 'modded', mod: 'lc_' + o.loot, prefab: MODDED['lc_' + o.loot].name } : {}) }));
   for (const t of m.structures || []) {
     const key = 'st_' + t.name; if (!MODDED[key] || !t.pos) continue; const flat = t.pos.length < 3;
-    const o = { id: uid++, kind: 'modded', mod: key, prefab: MODDED[key].name, x: t.pos[0], y: flat ? 0 : t.pos[1], z: t.pos[flat ? 1 : 2], ground: flat || !!t.ground, dy: t.dy || 0, yaw: t.yaw || 0, scale: 1 };
+    const o = { id: uid++, kind: 'modded', mod: key, prefab: MODDED[key].name, x: t.pos[0], y: flat ? 0 : t.pos[1], z: t.pos[flat ? 1 : 2], ground: flat || !!t.ground, dy: t.dy || 0, yaw: t.yaw || 0, scale: 1, ...(t.link ? { link: t.link } : {}), ...(t.label ? { label: t.label } : {}), ...restOf(t, KNOWN_ST) };
     objects.push(o);
   }
   for (const m2 of m.modded || []) {
     const key = m2.type === 'shrine' ? 'shrine' + (m2.tier || 1) : m2.type; if (!MODDED[key]) continue;
     objects.push({ id: uid++, kind: 'modded', mod: key, prefab: MODDED[key].name, x: m2.pos[0], y: m2.pos[1], z: m2.pos[2], ground: !!m2.ground, dy: m2.dy || 0, yaw: m2.yaw || 0, scale: 1,
-      ...(m2.type === 'shrine' ? { shrine: m2.shrine || SHRINES[m2.colour || 0][0], link: m2.link ?? 0 } : {}) });
+      ...(m2.type === 'shrine' ? { shrine: m2.shrine || SHRINES[m2.colour || 0][0], link: m2.link ?? 0 } : {}), ...restOf(m2, KNOWN_MOD) });
   }
   $('mapName').value = m.name || ''; $('mapUrl').value = m.url || '';
   undoStack = []; redoStack = []; syncUndo(); state.sel = null;
