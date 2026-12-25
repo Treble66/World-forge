@@ -12,6 +12,7 @@ There's also **[WorldForge Desktop](desktop/)**: the full-detail version that re
 - **Moving around**: WASD or the arrow keys fly across the map, Q/E go down/up, hold Shift to go faster.
 - **Objects**: pick a spawner, a creature or any spawnable thing on the left, then click the map. Drag a pin to move it; click it to turn, resize or set what a spawner spawns. You can also paste a [String Forge](https://treble66.github.io/string-forge/) spawn string to place that exact item.
 - **Map pieces** (WorldForge Desktop): place copies of the world's own buildings, rocks and trees; click any piece of the world to remove it, move it or copy it. Removed pieces are listed under *Removed from the map* with a *Put back* button.
+- **Modded** things are built in game by the Tales Untold mod: the enchanting station, teleport shrines, and 58 **structures** (ruins, a climbing tower, Hebios towers and halls, timber scaffolds and bridges, windmill, lighthouse, MRK machines). Search works on their names and kinds. They need Tales Untold 0.62.0 or newer on the server and for every player.
 - **Show changes** tints raised ground orange and lowered ground blue. **Chunk grid** shows the game's 64 m chunks. **Buildings & trees** shows the world's own scenery as low-detail models.
 - Placed things show as their real models (from String Forge), with a pin above them.
 - **Save map file** gives you a `.wfmap.json` file. Your work is also kept in your browser until you press *Start over*.
@@ -31,6 +32,7 @@ Put the map file somewhere players can download it, for example the `maps/` fold
                "strokes": [ { "op": "raise", "r": 30, "s": 0.38, "k": 0.18, "t": 128.6, "pts": [[x, z], …] } ] },
   "objects": [ { "prefab": "…", "hash": 0, "pos": [x, y, z], "ground": true, "dy": 0, "yaw": 0, "scale": 1,
                  "string": "optional spawn string", "creature": "", "max": 3, "respawnMinutes": 10 } ],
+  "structures": [ { "name": "climbtower", "pos": [x, y, z], "ground": true, "dy": 0, "yaw": 90 } ],
   "remove":  [ { "name": "Large_Tree_01 (12)", "pos": [x, y, z] } ],
   "scenery": [ { "name": "Large_Tree_01", "type": "Large_Tree_01|5120", "pos": [x, y, z], "ground": false, "dy": 0,
                  "rot": [qx, qy, qz, qw], "scale": [sx, sy, sz],

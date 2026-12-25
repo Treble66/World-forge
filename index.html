@@ -540,6 +540,24 @@ const MODDED = {
       ['MRK_Smelter_Gem_Pedestal_2', 0, 0.53, 0.4, 0, 0.85, '', 'bottom']],
     extra: (g, col) => { hebios(g, col); runeRing(g, 0, 0.56, 0.4, 1.8, col); column(g, 0, 5.7, -3.4, 0.9, col); } },
 };
+// ---- structures after the game's own (the mod's "structures" list): real shapes from structures.b64.txt, coloured from the game's textures
+const STRUCTS = [["gateway","Broken gateway","Ruins"],["colonnade","Pillared walk","Ruins"],["roundtower","Round tower","Ruins"],["climbtower","Climbing tower","Ruins"],["temple","Pillared temple","Ruins"],["needle","Needle","Ruins"],["starcircle","Star circle","Ruins"],["stonebridge","Stone bridge","Ruins"],["brokenbridge","Broken bridge","Ruins"],["keep","Old keep","Ruins"],["stage","Sunken stage","Ruins"],["basin","Spring basin","Ruins"],["aqueduct","Aqueduct","Ruins"],["hall","Roofless hall","Ruins"],["waystone","Waystone","Ruins"],["mausoleum","Mausoleum","Ruins"],["claws","Crystal claws","Ruins"],["twingate","Twin-towered gate","Ruins"],["wall_long","Long wall","Ruins"],["wall_corner","Wall corner","Ruins"],["wall_low","Low wall","Ruins"],["stairway","Stair to nowhere","Ruins"],["hebtower","Hebios watchtower","Hebios"],["hebgate","Hebios gate","Hebios"],["hebwall","Palisade","Hebios"],["hebspikes","Spike barricade","Hebios"],["longhouse","Hebios longhouse","Hebios"],["lookout","Lookout platform","Hebios"],["hebarch","Hebios archway","Hebios"],["stilthut","Fishing hut","Hebios"],["yard","Training yard","Hebios"],["hebcamp","Hebios camp","Hebios"],["ropebridge","Rope bridge","Hebios"],["crowsnest","Crow's nest","Hebios"],["hebshrine","Little shrine","Hebios"],["scaffold","Scaffold tower","Timber"],["minehead","Mine headframe","Timber"],["minemouth","Mine mouth","Timber"],["crane","Jib crane","Timber"],["jetty","Timber jetty","Timber"],["trestle","Trestle bridge","Timber"],["bellpost","Bell post","Timber"],["loading","Loading stage","Timber"],["orecart","Ore cart","Timber"],["wagon","Timber wagon","Timber"],["windmill","Windmill","Town"],["lighthouse","Lighthouse","Town"],["barn","Barn","Town"],["guardtower","Guard tower","Town"],["watermill","Water mill","Town"],["stall","Market stall","Town"],["chapel","Roadside chapel","Town"],["mrkgate","MRK gate","MRK"],["engine","MRK engine","MRK"],["walkway","MRK walkway","MRK"],["furnace","MRK furnace","MRK"],["mrkring","MRK ring","MRK"],["mrklamps","MRK lamps","MRK"]];
+let ST = null, STBUF = null; const stGeo = {};
+for (const [k, title, family] of STRUCTS) MODDED['st_' + k] = { name: title, type: 'structure', struct: k, family, parts: [], extra: g => { const m = structureMesh(k); if (m) g.add(m); },
+  note: 'A structure of our own after the game’s (' + family + '), built in game with the game’s own textures. It’s solid, and its ladders can be climbed. Needs Tales Untold 0.62.0 or newer on the server and for every player.' };
+async function loadStructures() {
+  try { const [c, b] = await Promise.all([fetch('structures.json').then(r => r.json()), fetch('structures.b64.txt').then(r => { if (!r.ok) throw 0; return r.text(); })]); STBUF = b64buf(b); ST = c; } catch { ST = {}; }
+  rebuildMarkers(); if (typeof pv !== 'undefined') { pv.key = null; updatePreview(); }
+}
+function structureMesh(k) {
+  const d = ST && ST[k]; if (!d) return null;
+  if (!stGeo[k]) {
+    const q = new Uint16Array(STBUF, d.at, d.nv * 3), f = new Uint16Array(STBUF, d.at + d.nv * 6, d.nt * 3), c = new Uint8Array(STBUF, d.at + d.nv * 6 + d.nt * 6, d.nt * 3), P = new Float32Array(d.nt * 9), C = new Float32Array(d.nt * 9);
+    for (let t = 0; t < d.nt; t++) for (let j = 0; j < 3; j++) { const v = f[t * 3 + j] * 3, o = t * 9 + j * 3; for (let a = 0; a < 3; a++) { P[o + a] = d.lo[a] + q[v + a] / 65535 * d.size[a]; C[o + a] = Math.pow(c[t * 3 + a] / 255, 2.2); } }
+    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(P, 3)); g.setAttribute('color', new THREE.BufferAttribute(C, 3)); g.computeVertexNormals(); g.computeBoundingSphere(); stGeo[k] = g;
+  }
+  return new THREE.Mesh(stGeo[k], structureMesh.mat ||= new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }));
+}
 const MODDED_BY_NAME = Object.fromEntries(Object.entries(MODDED).map(([k, d]) => [d.name, k]));
 const shrineCol = o => (SHRINES.find(s => s[0] === o.shrine) || SHRINES[0])[2];
 function standUp(m, how) {
@@ -591,6 +609,7 @@ function moddedModel(o) {
   return g;
 }
 function modelFor(o) {
+  if (o.kind === 'modded' && MODDED[o.mod]?.struct) return moddedModel(o);
   if (!CAT) return null;
   if (o.kind === 'modded' || MODDED_BY_NAME[o.prefab]) return moddedModel(o);
   const g = new THREE.Group();
@@ -841,6 +860,7 @@ function thumbFor(name) {
 }
 function moddedPending(key) {
   const d = MODDED[key]; if (!d) return false;
+  if (d.struct) return !ST;
   for (const p of (typeof d.parts === 'function' ? d.parts() : d.parts)) { const e = CAT.parts[p[0]] && CAT.parts[p[0]].mesh; if (e && e.chunk != null && MCHUNKS[e.chunk] === undefined) { loadMChunk(e.chunk); return true; } }
   return false;
 }
@@ -897,7 +917,10 @@ function renderPrefabs() {
   else if (names.length > 300) { const p = document.createElement('div'); p.className = 'note'; p.textContent = `Showing 300 of ${names.length}. Search to narrow it down.`; box.append(p); }
 }
 function renderModded(box) {
+  const q = $('prefabSearch').value.trim().toLowerCase(); let fam = null;
   for (const [k, d] of Object.entries(MODDED)) {
+    if (q && !(d.name + ' ' + (d.family || '')).toLowerCase().includes(q)) continue;
+    if (d.family && d.family !== fam) { fam = d.family; const h = document.createElement('div'); h.className = 'note'; h.style.margin = '8px 0 2px'; h.textContent = 'Structures: ' + ({ Ruins: 'Old ruins', Hebios: 'Hebios', Timber: 'Timber', Town: 'Town', MRK: 'MRK metal' }[fam] || fam); box.append(h); }
     const r = document.createElement('div'); r.className = 'row' + (state.place && state.place.mod === k ? ' sel' : ''); r.tabIndex = 0;
     const dot = document.createElement('span'); dot.className = 'dot item';
     const t = document.createElement('span'); t.className = 'nm'; t.textContent = d.name;
@@ -1080,7 +1103,9 @@ function mapFile() {
     name: $('mapName').value.trim() || 'Untitled map', url: $('mapUrl').value.trim(),
     terrain: { base: 'MasterTerrainData', origin: [ORIGIN, ORIGIN], size: 4096, heightMax: HMAX,
       strokes: strokes.map(s => ({ op: s.op, r: s.r, s: s.s, k: s.k, t: s.t, pts: s.pts })), ...(SEA.level != null ? { sea: { level: SEA.level } } : {}) },
-    modded: objects.filter(o => o.kind === 'modded').map(o => {
+    ...(objects.some(o => o.kind === 'modded' && MODDED[o.mod].struct) ? { structures: objects.filter(o => o.kind === 'modded' && MODDED[o.mod].struct).map(o => (
+      { name: MODDED[o.mod].struct, pos: [o.x, +objY(o).toFixed(2), o.z], ground: !!o.ground, dy: o.dy || 0, yaw: o.yaw || 0 })) } : {}),
+    modded: objects.filter(o => o.kind === 'modded' && !MODDED[o.mod].struct).map(o => {
       const d = MODDED[o.mod]; const r = { type: d.type, pos: [o.x, +objY(o).toFixed(2), o.z], ground: !!o.ground, dy: o.dy || 0, yaw: o.yaw || 0 };
       if (d.type === 'shrine') { const i = Math.max(0, SHRINES.findIndex(s => s[0] === o.shrine)); Object.assign(r, { tier: d.tier, shrine: SHRINES[i][0], colour: i, link: o.link ?? 0 }); }
       return r;
@@ -1103,6 +1128,11 @@ function loadMap(m) {
   strokes = (m.terrain?.strokes || []).map(s => ({ op: s.op, r: +s.r, s: +s.s, k: +s.k, t: +s.t, pts: (s.pts || []).map(p => [+p[0], +p[1]]) }));
   objects = (m.objects || []).map(o => ({ id: uid++, prefab: o.prefab, hash: o.hash, x: o.pos[0], y: o.pos[1], z: o.pos[2], ground: !!o.ground, dy: o.dy || 0, yaw: o.yaw || 0, scale: o.scale ?? 1,
     ...(o.string ? { string: o.string } : {}), ...(o.group ? { group: o.group } : {}), ...(o.creature != null ? { creature: o.creature, max: o.max, respawnMinutes: o.respawnMinutes } : {}) }));
+  for (const t of m.structures || []) {
+    const key = 'st_' + t.name; if (!MODDED[key] || !t.pos) continue; const flat = t.pos.length < 3;
+    const o = { id: uid++, kind: 'modded', mod: key, prefab: MODDED[key].name, x: t.pos[0], y: flat ? 0 : t.pos[1], z: t.pos[flat ? 1 : 2], ground: flat || !!t.ground, dy: t.dy || 0, yaw: t.yaw || 0, scale: 1 };
+    objects.push(o);
+  }
   for (const m2 of m.modded || []) {
     const key = m2.type === 'shrine' ? 'shrine' + (m2.tier || 1) : m2.type; if (!MODDED[key]) continue;
     objects.push({ id: uid++, kind: 'modded', mod: key, prefab: MODDED[key].name, x: m2.pos[0], y: m2.pos[1], z: m2.pos[2], ground: !!m2.ground, dy: m2.dy || 0, yaw: m2.yaw || 0, scale: 1,
@@ -1170,11 +1200,11 @@ async function boot() {
   buildTerrain();
   setTool('raise');
   let draft = null; try { draft = JSON.parse(localStorage.getItem('worldforge.draft') || 'null'); } catch {}
-  if (draft && (draft.terrain?.strokes?.length || draft.objects?.length)) { try { loadMap(draft); setStatus('Picked up where you left off.', 'ok'); } catch {} }
+  if (draft && (draft.terrain?.strokes?.length || draft.objects?.length || draft.structures?.length)) { try { loadMap(draft); setStatus('Picked up where you left off.', 'ok'); } catch {} }
   else afterChange();
   renderPrefabs(); renderSide();
   goTo(...TOWN, 700);
-  loadModels(); loadScenery();
+  loadModels(); loadStructures(); loadScenery();
   $('loading').hidden = true;
   requestAnimationFrame(loop);
   try { downloads = await window.claude?.use?.('downloads'); } catch { downloads = null; }
